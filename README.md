@@ -14,6 +14,18 @@ ctest --test-dir build -C Release --output-on-failure
 
 使用 MinGW 时，配置命令可加上 `-G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release`。离线构建可通过 `-DCLI11_DIR=<包含 CLI11Config.cmake 的目录>` 使用预装的 CLI11，或通过 `-DFETCHCONTENT_SOURCE_DIR_CLI11=<CLI11 源码目录>` 使用已有源码。
 
+## 打包
+
+在项目目录运行 `tools/Package.ps1`，脚本会构建 Release，并把安装包和免安装 ZIP 都输出到 `build/packages/`。生成安装包需要安装 NSIS 3.03 或更新版本。只生成 ZIP 时使用 `-Format Portable`，只生成安装包时使用 `-Format Installer`。
+
+```powershell
+.\tools\Package.ps1
+.\tools\Package.ps1 -Format Portable
+.\tools\Package.ps1 -Format Installer
+```
+
+安装包提供开始菜单快捷方式及卸载入口。免安装版解压后运行 `honormanager-gui.exe`，同目录下的 `honormanager.exe` 也可在终端运行。升级或重新打包前，请停止 Honor Manager 后台，并从托盘退出 GUI，以免正在运行的文件被锁定。
+
 ## 使用
 
 ### 图形界面

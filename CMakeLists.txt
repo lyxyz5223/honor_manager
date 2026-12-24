@@ -103,3 +103,18 @@ if(BUILD_TESTING)
     set_tests_properties(hunter_fan_high_presets_require_original_adapter PROPERTIES
         PASS_REGULAR_EXPRESSION "Confirm the original 200 W HONOR adapter")
 endif()
+
+install(TARGETS honormanager honormanager-gui RUNTIME DESTINATION .)
+install(FILES LICENSE DESTINATION .)
+install(DIRECTORY licenses/ DESTINATION licenses FILES_MATCHING PATTERN "*.txt")
+
+set(CPACK_GENERATOR "ZIP;NSIS")
+set(CPACK_PACKAGE_NAME "HonorManager")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY "Honor Manager")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(CPACK_PACKAGE_EXECUTABLES "honormanager-gui;Honor Manager")
+set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
+set(CPACK_NSIS_INSTALLED_ICON_NAME "honormanager-gui.exe")
+set(CPACK_NSIS_MUI_ICON "${CMAKE_CURRENT_SOURCE_DIR}/src/icons/honormanager-gui.ico")
+set(CPACK_NSIS_MUI_UNIICON "${CPACK_NSIS_MUI_ICON}")
+include(CPack)
