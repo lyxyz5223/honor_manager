@@ -52,6 +52,7 @@ else()
 endif()
 
 add_executable(honormanager-gui WIN32
+    src/gui/startup_task.cpp
     src/gui/window.cpp
     src/gui/honormanager-gui.rc
     src/ipc/local_server.cpp
@@ -63,7 +64,7 @@ set_property(SOURCE src/gui/honormanager-gui.rc APPEND PROPERTY OBJECT_DEPENDS
 target_include_directories(honormanager-gui PRIVATE src src/gui)
 target_compile_features(honormanager-gui PRIVATE cxx_std_20)
 target_compile_definitions(honormanager-gui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(honormanager-gui PRIVATE advapi32 comctl32 user32 gdi32 shell32 ole32)
+target_link_libraries(honormanager-gui PRIVATE advapi32 comctl32 user32 gdi32 shell32 ole32 oleaut32 taskschd uuid)
 add_dependencies(honormanager-gui honormanager)
 if(MSVC)
     target_compile_options(honormanager-gui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>)

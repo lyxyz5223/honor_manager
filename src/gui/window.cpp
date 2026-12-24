@@ -1,4 +1,5 @@
 #include "icons/resource.h"
+#include "gui/startup_task.hpp"
 #include "ipc/local_server.hpp"
 
 #include <windows.h>
@@ -27,6 +28,11 @@ constexpr UINT show_settings = WM_APP + 3;
 constexpr UINT tray_icon_id = 1;
 constexpr wchar_t window_class[] = L"HonorManagerSettings";
 constexpr wchar_t window_title[] = L"荣耀硬件设置";
+constexpr wchar_t run_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t run_value[] = L"HonorManager";
+constexpr wchar_t startup_arg[] = L"--startup";
+constexpr wchar_t startup_tray_arg[] = L"--startup-tray";
+constexpr wchar_t legacy_startup_admin_arg[] = L"--startup-elevated";
 
 enum TrayCommand : UINT {
     tray_open = 1000, tray_exit, tray_start, tray_stop, tray_elevate, tray_refresh,
@@ -64,7 +70,7 @@ constexpr TrayShortcut tray_backlight[]{
 
 enum Id {
     title = 100, connection, server_toggle, admin_server, refresh_page,
-    nav_battery, nav_performance, nav_display, nav_keyboard, nav_touch, nav_audio, feedback,
+    nav_battery, nav_performance, nav_display, nav_keyboard, nav_touch, nav_audio, nav_startup, feedback,
     power_label, power_value, charge_label, charge_begin, charge_end, charge_apply,
     preset_label, preset, preset_apply, charge_disable, battery_note,
     charger_label, charger_info, charger_alert,
@@ -82,13 +88,17 @@ enum Id {
     touch_note,
     mic_label, mic_value, mic_apply, sync_label, sync_value, sync_apply, camera_label, camera_value, camera_apply,
     speaker_label, speaker_value, speaker_apply, pickup_label, pickup_value, pickup_apply, audio_note,
+    startup_label, startup_mode, startup_apply, startup_note, startup_status,
     end_id
 };
 
-enum Page { battery_page, performance_page, display_page, keyboard_page, touch_page, audio_page };
+enum Page { battery_page, performance_page, display_page, keyboard_page, touch_page, audio_page, startup_page };
 enum class ServerAction { none, start, elevate, stop };
+enum class LoginLaunch { manual, normal_backend, wait_for_task };
 
-constexpr wchar_t const* page_names[]{L"电池", L"性能与开盖", L"显示", L"键盘", L"触控", L"音频与隐私"};
+constexpr wchar_t const* page_names[]{
+    L"电池", L"性能与开盖", L"显示", L"键盘", L"触控", L"音频与隐私", L"启动设置"
+};
 constexpr int sidebar = 174;
 constexpr int gutter = 24;
 constexpr int card_top = 106;
@@ -98,6 +108,38 @@ constexpr COLORREF rail = RGB(22, 34, 52);
 constexpr COLORREF card = RGB(255, 255, 255);
 constexpr COLORREF ink = RGB(24, 39, 57);
 constexpr COLORREF muted_ink = RGB(73, 92, 112);
+
+LSTATUS read_startup(wchar_t (&command)[MAX_PATH])
+{
+    DWORD bytes = sizeof(command);
+    return RegGetValueW(HKEY_CURRENT_USER, run_key, run_value, RRF_RT_REG_SZ, nullptr, command, &bytes);
+}
+
+LSTATUS save_startup(int selection)
+{
+    const bool enabled = selection != 0;
+    std::wstring command;
+    if (enabled) {
+        wchar_t path[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+        if (length == 0) return static_cast<LSTATUS>(GetLastError());
+        if (length >= MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
+        command = L"\"" + std::wstring(path, length) + L"\" " +
+                  (selection == 2 ? startup_tray_arg : startup_arg);
+        if (command.size() >= MAX_PATH) return ERROR_FILENAME_EXCED_RANGE;
+    }
+    HKEY key{};
+    const auto status = !enabled ?
+        RegOpenKeyExW(HKEY_CURRENT_USER, run_key, 0, KEY_SET_VALUE, &key) :
+        RegCreateKeyExW(HKEY_CURRENT_USER, run_key, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (!enabled && status == ERROR_FILE_NOT_FOUND) return ERROR_SUCCESS;
+    if (status != ERROR_SUCCESS) return status;
+    const auto result = !enabled ? RegDeleteValueW(key, run_value) :
+        RegSetValueExW(key, run_value, 0, REG_SZ, reinterpret_cast<const BYTE*>(command.c_str()),
+                      static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return !enabled && result == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : result;
+}
 
 std::wstring wide(std::string_view text)
 {
@@ -200,7 +242,7 @@ public:
         DeleteObject(card_brush_);
     }
 
-    bool initialize()
+    bool initialize(LoginLaunch login)
     {
         taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
         read_contrast();
@@ -211,7 +253,7 @@ public:
         button(admin_server, L"管理员启动后台");
         SendMessageW(control(admin_server), BCM_SETSHIELD, 0, TRUE);
         button(refresh_page, L"刷新");
-        for (int i = battery_page; i <= audio_page; ++i) {
+        for (int i = battery_page; i <= startup_page; ++i) {
             create(static_cast<Id>(nav_battery + i), WC_BUTTONW, page_names[i], WS_TABSTOP | BS_OWNERDRAW);
         }
         create(feedback, WC_STATICW, L"");
@@ -295,6 +337,14 @@ public:
         option(speaker_label, L"扬声器音效", speaker_value, speaker_apply, speaker_modes);
         option(pickup_label, L"麦克风拾音", pickup_value, pickup_apply, pickup_modes);
         label(audio_note, L"");
+        label(startup_label, L"登录时运行");
+        combo(startup_mode);
+        add_item(startup_mode, L"关闭自启动");
+        add_item(startup_mode, L"收起到托盘并启动普通后台");
+        add_item(startup_mode, L"收起到托盘并启动管理员后台");
+        button(startup_apply, L"保存");
+        label(startup_note, L"保存管理员自启动设置时会请求 UAC 授权。授权成功后，登录时由计划任务启动后台。");
+        label(startup_status, L"");
 
         for (int i = title; i < end_id; ++i) {
             if (!controls_[i - title]) return false;
@@ -302,8 +352,11 @@ public:
         apply_fonts();
         show_page();
         layout();
-        add_tray_icon();
-        submit();
+        if (!add_tray_icon() && login != LoginLaunch::manual) {
+            SetTimer(window_, 1, 1000, nullptr);
+        }
+        submit({}, login == LoginLaunch::normal_backend ? ServerAction::start : ServerAction::none,
+               login == LoginLaunch::wait_for_task);
         return true;
     }
 
@@ -335,7 +388,7 @@ public:
         place(server_toggle, width - 319, 25, 83, 34);
         place(admin_server, width - 228, 25, 137, 34);
         place(refresh_page, width - 83, 25, 59, 34);
-        for (int i = battery_page; i <= audio_page; ++i) {
+        for (int i = battery_page; i <= startup_page; ++i) {
             place(static_cast<Id>(nav_battery + i), 13, 87 + 48 * i, sidebar - 26, 40);
         }
         place(feedback, content_left, height - 55, width - content_left - gutter, 48);
@@ -404,6 +457,9 @@ public:
         row(speaker_label, speaker_value, speaker_apply, 281);
         row(camera_label, camera_value, camera_apply, 324);
         place(audio_note, x, 366, span, 111);
+        row(startup_label, startup_mode, startup_apply, 152);
+        place(startup_note, x, 194, span, 46);
+        place(startup_status, x, 245, span, 75);
         InvalidateRect(window_, nullptr, FALSE);
     }
 
@@ -411,10 +467,21 @@ public:
     {
         if (msg == taskbar_created_ && taskbar_created_ != 0) {
             tray_added_ = false;
-            if (!add_tray_icon() && !IsWindowVisible(window_)) restore_window();
+            if (add_tray_icon()) {
+                KillTimer(window_, 1);
+            } else {
+                tray_retries_ = 0;
+                SetTimer(window_, 1, 1000, nullptr);
+            }
             return 0;
         }
         switch (msg) {
+        case WM_TIMER:
+            if (wparam == 1 && (tray_added_ || add_tray_icon() || ++tray_retries_ == 10)) {
+                KillTimer(window_, 1);
+                if (!tray_added_ && !IsWindowVisible(window_)) restore_window();
+            }
+            return 0;
         case WM_CLOSE:
             if (tray_added_ || add_tray_icon()) ShowWindow(window_, SW_HIDE);
             else DestroyWindow(window_);
@@ -473,7 +540,8 @@ public:
             const bool header_or_footer = id == title || id == connection || id == feedback;
             const bool secondary = id == connection || id == feedback || id == battery_note ||
                 id == charger_alert || id == performance_note || id == lid_note || id == fan_note ||
-                id == display_note || id == icc_note || id == keyboard_note || id == touch_note || id == audio_note;
+                id == display_note || id == icc_note || id == keyboard_note || id == touch_note || id == audio_note ||
+                id == startup_note || id == startup_status;
             SetTextColor(dc, high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) :
                          id == connection && connected_ ? RGB(13, 109, 87) : secondary ? muted_ink : ink);
             SetBkColor(dc, high_contrast_ ? GetSysColor(COLOR_WINDOW) : header_or_footer ? canvas : card);
@@ -503,6 +571,7 @@ private:
     bool high_contrast_ = false;
     UINT taskbar_created_ = 0;
     bool tray_added_ = false;
+    unsigned tray_retries_ = 0;
     UINT dpi_ = 96;
     int page_ = 0;
     int monitor_ = 0;
@@ -712,6 +781,7 @@ private:
         case keyboard_page: group(card_top, 359, L"背光与功能键"); break;
         case touch_page: group(card_top, 192, L"触摸屏控制"); group(200, 470, L"触控板"); break;
         case audio_page: group(card_top, 486, L"麦克风、扬声器与摄像头"); break;
+        case startup_page: group(card_top, 336, L"开机自启动"); break;
         }
         SelectObject(dc, old_font);
         EndPaint(window_, &state);
@@ -720,7 +790,7 @@ private:
     void paint_button(const DRAWITEMSTRUCT& item) const
     {
         const auto id = static_cast<Id>(item.CtlID);
-        const bool navigation = id >= nav_battery && id <= nav_audio;
+        const bool navigation = id >= nav_battery && id <= nav_startup;
         const bool active = navigation && id - nav_battery == page_;
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
@@ -853,17 +923,41 @@ private:
     void show_page()
     {
         set(title, page_names[page_]);
-        for (int id = nav_battery; id <= nav_audio; ++id) {
+        for (int id = nav_battery; id <= nav_startup; ++id) {
             InvalidateRect(control(static_cast<Id>(id)), nullptr, FALSE);
         }
         constexpr Id starts[]{power_label, performance_label, monitor_label, backlight_label,
-                              screen_label, mic_label, end_id};
-        for (int page = battery_page; page <= audio_page; ++page) {
+                              screen_label, mic_label, startup_label, end_id};
+        for (int page = battery_page; page <= startup_page; ++page) {
             for (int id = starts[page]; id < starts[page + 1]; ++id) {
                 ShowWindow(controls_[id - title], page_ == page ? SW_SHOW : SW_HIDE);
             }
         }
         InvalidateRect(window_, nullptr, FALSE);
+    }
+
+    void load_startup()
+    {
+        wchar_t command[MAX_PATH]{};
+        const auto result = read_startup(command);
+        if (SUCCEEDED(honor::startup::task_status())) {
+            select(startup_mode, 2);
+            set(startup_status, std::wstring_view(command).ends_with(L" --startup-tray") ?
+                L"当前账户的管理员计划任务和托盘启动项已找到。" :
+                L"已找到管理员计划任务，请重新保存以恢复托盘启动项。");
+        } else if (result == ERROR_SUCCESS) {
+            const std::wstring_view registered(command);
+            const bool requires_setup = !registered.ends_with(L" --startup");
+            select(startup_mode, requires_setup ? 2 : 1);
+            set(startup_status, requires_setup ? L"已找到旧启动项，请重新保存管理员模式以注册计划任务。" :
+                L"当前账户的普通自启动项已注册，可在 Windows「启动应用」中查看。");
+        } else {
+            select(startup_mode, result == ERROR_FILE_NOT_FOUND ? 0 : -1);
+            set(startup_status, L"当前账户未设置自启动。");
+        }
+        if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
+            set(startup_status, L"读取自启动设置失败（Windows 错误 " + std::to_wstring(result) + L"）。");
+        }
     }
 
     void enable_controls()
@@ -874,6 +968,8 @@ private:
         enable(server_toggle, !busy_);
         enable(admin_server, !busy_ && !administrator_);
         enable(refresh_page, !busy_);
+        enable(startup_mode, !busy_);
+        enable(startup_apply, !busy_);
         for (auto id : {charge_begin, charge_end, charge_apply, preset, preset_apply, charge_disable}) {
             enable(id, usable && battery_available_);
         }
@@ -903,7 +999,8 @@ private:
         for (const auto id : {pickup_value, pickup_apply}) enable(id, usable && pickup_available_);
     }
 
-    void submit(Arguments action = {}, ServerAction server_action = ServerAction::none)
+    void submit(Arguments action = {}, ServerAction server_action = ServerAction::none,
+                bool wait_for_task = false)
     {
         if (busy_) return;
         busy_ = true;
@@ -916,10 +1013,17 @@ private:
         const auto page = page_;
         const auto monitor = monitor_;
         try {
-            std::thread([box, page, monitor, request = std::move(action), server_action] {
+            std::thread([box, page, monitor, request = std::move(action), server_action, wait_for_task] {
                 Result result{page, monitor, {}, {}, server_action};
                 try {
-                    try {
+                    if (wait_for_task) {
+                        for (int attempt = 0; attempt < 12; ++attempt) {
+                            try {
+                                if (honor::ipc::request({"server", "privilege"}).code == 0) break;
+                            } catch (const std::exception&) {}
+                            Sleep(500);
+                        }
+                    } else try {
                         switch (server_action) {
                         case ServerAction::start: result.change = honor::ipc::start_sibling_server(); break;
                         case ServerAction::elevate: result.change = honor::ipc::elevate_server(); break;
@@ -931,7 +1035,12 @@ private:
                     } catch (const std::exception& error) {
                         result.change = Reply{1, {}, error.what()};
                     }
-                    if (server_action != ServerAction::stop || !result.change || result.change->code != 0) {
+                    if (page == startup_page) {
+                        result.snapshot = honor::ipc::request({"server", "privilege"});
+                        if (result.snapshot.code == 0) {
+                            result.snapshot.fields.emplace_back("privilege", result.snapshot.output);
+                        }
+                    } else if (server_action != ServerAction::stop || !result.change || result.change->code != 0) {
                         constexpr const char* pages[]{"battery", "performance", "display", "keyboard", "touch", "audio"};
                         auto query = Arguments{"gui", pages[page]};
                         if (page == display_page) query.push_back(std::to_string(monitor));
@@ -974,6 +1083,7 @@ private:
         case keyboard_page: render_keyboard(result->snapshot.fields); break;
         case touch_page: render_touch(result->snapshot.fields); break;
         case audio_page: render_audio(result->snapshot.fields); break;
+        case startup_page: break;
         }
         enable_controls();
         if (result->change) {
@@ -1238,12 +1348,17 @@ private:
     void command(int id, int notification)
     {
         if (busy_) return;
-        if (id >= nav_battery && id <= nav_audio && notification == BN_CLICKED) {
+        if (id >= nav_battery && id <= nav_startup && notification == BN_CLICKED) {
             const auto next = id - nav_battery;
             if (next != page_) {
                 page_ = next;
                 show_page();
-                submit();
+                if (page_ == startup_page) {
+                    set(feedback, L"");
+                    load_startup();
+                } else {
+                    submit();
+                }
             }
             return;
         }
@@ -1252,7 +1367,58 @@ private:
             return;
         }
         if (id == admin_server && notification == BN_CLICKED) { submit({}, ServerAction::elevate); return; }
-        if (id == refresh_page && notification == BN_CLICKED) { submit(); return; }
+        if (id == refresh_page && notification == BN_CLICKED) {
+            if (page_ == startup_page) {
+                set(feedback, L"");
+                load_startup();
+            } else {
+                submit();
+            }
+            return;
+        }
+        if (id == startup_apply && notification == BN_CLICKED) {
+            const auto mode = selection(startup_mode);
+            if (mode < 0) { set(startup_status, L"请先选择要保存的启动方式。"); return; }
+            set(startup_status, mode == 2 ? L"正在申请管理员授权以注册计划任务…" : L"正在保存自启动设置…");
+            UpdateWindow(control(startup_status));
+            const bool had_task = SUCCEEDED(honor::startup::task_status());
+            wchar_t previous[MAX_PATH]{};
+            const auto read_result = read_startup(previous);
+            const bool was_admin = read_result == ERROR_SUCCESS &&
+                (std::wstring_view(previous).ends_with(L" --startup-tray") ||
+                 std::wstring_view(previous).ends_with(L" --startup-elevated"));
+            HRESULT task_result = S_OK;
+            try {
+                if (mode == 2 || had_task || was_admin) {
+                    task_result = honor::startup::configure_task(mode == 2);
+                }
+            } catch (const std::exception& error) {
+                set(startup_status, wide(error.what()));
+                return;
+            }
+            if (FAILED(task_result)) {
+                if (task_result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                    set(startup_status, L"已取消管理员授权，未保存自启动设置。");
+                } else if (task_result == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER)) {
+                    set(startup_status, L"请用当前登录账户授权。使用另一个管理员账户时无法为当前账户注册任务。");
+                } else if (task_result == HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT)) {
+                    set(startup_status, L"注册任务失败：未找到同目录的 honormanager.exe（0x8007064C）。");
+                } else {
+                    wchar_t code[16]{};
+                    swprintf(code, std::size(code), L"0x%08lX", static_cast<unsigned long>(task_result));
+                    set(startup_status, L"申请授权或注册计划任务失败（" + std::wstring(code) + L"）。");
+                }
+                return;
+            }
+            const auto result = save_startup(mode);
+            if (result != ERROR_SUCCESS && mode == 2 && !had_task) honor::startup::configure_task(false);
+            set(startup_status, result == ERROR_SUCCESS ?
+                (mode == 2 ? L"管理员计划任务和托盘启动项已保存，下次登录生效。" :
+                 mode == 1 ? L"普通自启动已注册。下次登录生效，无需 UAC 或计划任务。" :
+                             L"已关闭当前账户的自启动。") :
+                L"保存自启动设置失败（Windows 错误 " + std::to_wstring(result) + L"）。");
+            return;
+        }
         if (!connected_) return;
         if (id == monitor_list && notification == CBN_SELCHANGE) {
             monitor_ = std::max(0, selection(monitor_list));
@@ -1337,7 +1503,9 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     if (msg == WM_CREATE) {
         try {
             auto created = std::make_unique<Window>(hwnd);
-            if (!created->initialize()) return -1;
+            const auto context = reinterpret_cast<const CREATESTRUCTW*>(lparam)->lpCreateParams;
+            const auto login = context ? *static_cast<const LoginLaunch*>(context) : LoginLaunch::manual;
+            if (!created->initialize(login)) return -1;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(created.release()));
             return 0;
         } catch (const std::exception&) {
@@ -1356,7 +1524,32 @@ LRESULT CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show)
 {
+    LoginLaunch login = LoginLaunch::manual;
+    int count = 0;
+    if (const auto args = CommandLineToArgvW(GetCommandLineW(), &count)) {
+        const auto option = count >= 2 ? std::wstring_view(args[1]) : std::wstring_view{};
+        if (count == 3 && (option == L"--add-startup-task" || option == L"--remove-startup-task")) {
+            const std::wstring sid(args[2]);
+            const bool enabled = option == L"--add-startup-task";
+            LocalFree(args);
+            try { return honor::startup::run_task_helper(enabled, sid); }
+            catch (const std::exception&) { return E_FAIL; }
+        }
+        if (count == 2) {
+            if (option == L"--scheduled-startup" || option == L"--scheduled-backend") {
+                LocalFree(args);
+                try { return honor::startup::run_scheduled_backend(); }
+                catch (const std::exception&) { return E_FAIL; }
+            }
+            if (option == startup_arg) login = LoginLaunch::normal_backend;
+            if (option == startup_tray_arg || option == legacy_startup_admin_arg) {
+                login = LoginLaunch::wait_for_task;
+            }
+        }
+        LocalFree(args);
+    }
     if (const auto existing = FindWindowW(window_class, window_title)) {
+        if (login != LoginLaunch::manual) return 0;
         DWORD owner = 0;
         GetWindowThreadProcessId(existing, &owner);
         if (owner != 0) AllowSetForegroundWindow(owner);
@@ -1381,9 +1574,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show)
     const auto dpi = GetDpiForSystem();
     const auto hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, window_class, window_title,
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-        MulDiv(900, dpi, 96), MulDiv(677, dpi, 96), nullptr, nullptr, instance, nullptr);
+        MulDiv(900, dpi, 96), MulDiv(677, dpi, 96), nullptr, nullptr, instance, &login);
     if (!hwnd) return 1;
-    ShowWindow(hwnd, show);
+    if (login == LoginLaunch::manual) ShowWindow(hwnd, show);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         if (!IsDialogMessageW(hwnd, &message)) {
