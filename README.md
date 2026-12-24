@@ -1,0 +1,126 @@
+# Honor Manager
+
+面向 Windows 的荣耀笔记本硬件命令行工具。使用 C++20、CLI11 和原生 WMI。
+
+## 构建
+
+需要 CMake 3.20 或更新版本，以及支持 C++20 的 Windows C++ 工具链。CMake 优先使用本地 CLI11 2.4 或更新版本，首次在线构建可自动获取 CLI11 v2.4.2。
+
+```powershell
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+使用 MinGW 时，配置命令可加上 `-G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release`。离线构建可通过 `-DCLI11_DIR=<包含 CLI11Config.cmake 的目录>` 使用预装的 CLI11，或通过 `-DFETCHCONTENT_SOURCE_DIR_CLI11=<CLI11 源码目录>` 使用已有源码。
+
+## 使用
+
+### 图形界面
+
+将 `honormanager-gui.exe` 和 `honormanager.exe` 放在同一目录，双击 GUI。左侧导航包含电池、性能与开盖、显示、键盘、触控、音频与隐私六页。「性能与开盖」显示 CPU 和电池温度、两路风扇实际和目标转速，并为支持的设备提供 HUNTER 风扇 1–5 档读取和设置。点击「启动后台」可启动普通权限的服务器，也可以连接已运行的服务器。连接后，同一按钮会变为「停止后台」，点击可正常停止后台并保留窗口。
+
+关闭窗口会收起到 Windows 系统托盘。左键点击托盘图标可重新打开窗口，右键菜单可切换电池保护预设、调节内屏亮度、保持亮屏、麦克风静音和键盘背光，也可以启停后台或以管理员权限启动后台。「退出界面」会关闭 GUI 并移除托盘图标，后台继续运行。需要结束后台时，使用「停止后台」。
+
+GUI 只在打开页面、刷新、切换显示器或完成设置后读取状态。亮度滑块松手时提交，键盘调整后也可点击「应用亮度」。若功能需要更高权限，点击「管理员启动后台」并在 Windows UAC 中确认。用同一个 Windows 账户授权。已有普通后台会在授权后退出，再由管理员后台接管，依附于旧后台的临时功能随之结束。取消授权会保留当前后台。
+
+### 命令行
+
+`honormanager.exe` 同时提供 CLI 和后台进程。常规硬件命令由 CLI 通过本机 Windows 命名管道发送，后台进程依次执行命令并返回标准输出、错误输出和退出码。
+
+```text
+honormanager --help
+honormanager --version
+honormanager server start
+honormanager server status
+honormanager battery get
+honormanager battery set --start 40 --stop 70
+honormanager battery preset home
+honormanager battery disable
+honormanager server stop
+```
+
+`server start` 在后台启动进程，关闭启动它的终端后仍可使用。`server run` 在前台运行，便于排查启动问题。服务空闲时等待 CLI 连接，`server status` 显示运行状态和进程 ID。需要查询当前供电时可运行 `honormanager sensors power`。一次性调试可用 `honormanager --direct battery get` 在当前进程直接执行。
+
+管道按 Windows 用户和登录会话命名，只开放给启动服务器的账户，并拒绝远程连接。硬件操作使用服务器进程的权限。若 WMI 返回权限不足，先停止当前服务器，再从管理员终端运行 `honormanager server start`。同一账户和会话中的客户端发出的硬件命令随后会按该服务器的权限执行。
+
+电池阈值使用整数百分比，开始阈值必须小于停止阈值。预设 `home`、`office`、`travel` 分别对应 40–70%、70–90%、95–100%。`battery disable` 执行固件的两步解除流程，最终回读应为 0–100%。
+
+| 功能 | 命令 |
+| --- | --- |
+| 键盘背光 | `backlight get`、`backlight set <off\|low\|high>`、`backlight timeout <0–300 秒>` |
+| 开盖开机 | `lid-power get`、`lid-power set <off\|on>` |
+| Fn Lock | `fn-lock get`、`fn-lock set <multimedia\|function-keys>` |
+| 固件性能模式 | `performance get`、`performance set <smart\|performance>` |
+| 温度和风扇 | `sensors temperature`、`sensors fan <1\|2>` |
+| 供电 | `sensors power`、`sensors charger` |
+
+`sensors charger` 同时显示 Windows 供电来源、识别到的接口类型和 USB‑C PD 协商功率。固件报告合约时显示 `adapter=usb-c-pd`。对已采集的 `DRA-XX / C233 / BIOS 1.14`，只有接电、两路 USB‑C 均无合约且圆口查询命中时才显示 `adapter=barrel`。圆口适配器额定瓦数以及原装状态仍无已确认的读取方式。缺少 WMI 权限时，供电来源仍可查询，PD 状态会显示 `access_denied`。PD 协商瓦数不代表适配器实时输出或电池充电功率。
+
+后台监听荣耀固件的充电器事件。通过后台运行 `sensors charger` 可以读取 `warning` 和 `warning_monitor`，GUI 电池页也会在打开或刷新时显示告警。事件 0x296 记为 `weak_or_nonstandard`，表示固件报告功率不足或非标配。断电时清除本次连接的告警。 `none_observed` 只表示监听期间没有收到告警。用 `--direct` 查询时，事件监听状态为 `inactive`。
+
+开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在匹配机型上通过专用入口切换 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时和自动背光兼容路径会明确显示固件已应答、具体值无法回读。传感器返回 `unknown` 表示当前没有可用读数。
+
+### HUNTER 实验入口
+
+实验入口仅匹配 `DRA-XX / C233 / BIOS 1.14`。要求接通交流电且电量读数至少 20%。进入前先切到普通高性能，并核对已接荣耀原装 200 W 适配器或荣耀 135 W PD 适配器。通过选项确认所用适配器，程序同时检查 Windows 的供电状态。两次调用可以在管理员后台执行，也可在管理员终端加上全局 `--direct` 执行。
+
+```text
+honormanager performance experiment hunter --confirm-oem-adapter
+honormanager performance get
+honormanager performance experiment performance
+```
+
+实验入口只发送已观察到的档位命令，按固件回读判断结果，回读不符时返回退出码 6。已在该配置上通过 CLI 实测进入 HUNTER 和退回普通高性能。GUI 的「性能与开盖」页沿用同一后台路径，进入 HUNTER 时会提示核对适配器。
+
+### HUNTER 风扇预设
+
+```text
+honormanager performance fan get
+honormanager performance fan set 1 --confirm-oem-adapter
+honormanager performance fan set 5 --confirm-original-200w
+```
+
+设置只开放在匹配机型的 HUNTER 状态，支持已观察到的 1–5 档。1–3 档要求确认使用受支持的适配器，4–5 档要求用 `--confirm-original-200w` 单独确认连接了原装荣耀 200 W 适配器。该选项是操作者确认，程序不检测适配器型号。输出中的 `firmware_acknowledged=true` 表示固件在设置应答中回显了请求的档位。`get` 在 DRA-XX / C233 / BIOS 1.14 的 HUNTER 状态使用 `07 0D` 独立读取当前档位，同时读取两个风扇的实际与目标 RPM。机型、性能模式或返回值不匹配时，当前档位显示 `preset=unknown`。
+
+要对照五档读回，可在接入原装 200 W 适配器、电脑管家开放五档时，用已安装 Frida 的管理员 Python 运行 `tools/Observe-HunterWmi.py --fan-readback`。脚本把手动选择和重新打开「性能管理」分别标记，记录电脑管家显示的档位和 CLI 实测结果，并提示恢复原档位。日志保存在项目的 `build-observations` 下。要只观察写入流程，可运行 `--fan`，并在确实开放五档时加上 `--five-levels`。
+
+## 显示、触控和音频
+
+下表中的命令均以 `honormanager` 开头。
+
+| 功能 | 命令 |
+| --- | --- |
+| 内屏刷新率 | `display refresh list`、`display refresh get`、`display refresh set 120` |
+| 内屏亮度 | `display brightness get`、`display brightness set 60` |
+| 外屏 DDC/CI | `display ddc list`、`display ddc get 1`、`display ddc set 1 60` |
+| 保持亮屏 | `display awake <on\|off>` |
+| 护眼 | `display eye-care <off\|cool\|standard\|warm>` |
+| 色彩与 ICC | `display color <srgb\|p3\|native\|off>`、`display icc get`、`display icc set Photography.icc`。其他色彩预设见 `display color --help` |
+| 触摸屏 | `touchscreen get`、`touchscreen set <on\|off>` |
+| 触控板 | `touchpad haptics <low\|medium\|high>`、`touchpad pressure <low\|high>` |
+| 触控板手势 | `touchpad gesture <brightness\|volume\|quick-settings\|corners> <on\|off>` |
+| 麦克风静音与灯 | `audio mic get`、`audio mic set <muted\|unmuted>`、`audio mic sync <on\|off>` |
+| 摄像头 | `camera get`、`camera set <on\|off>` |
+| 扬声器音效 | `audio speaker get`、`audio speaker set <smart\|movie\|music\|game\|call>` |
+| 麦克风拾音 | `audio pickup get`、`audio pickup set <single\|group\|ambient>` |
+
+保持亮屏、护眼、色彩模式、处理触控板事件以及持续同步麦克风灯需要运行服务器。触控板手势读取 HID 报告，麦克风灯监听 Core Audio 通知。触控板重新连接后需重新执行相应手势命令。右边缘音量手势由触控板固件执行。
+
+正常执行 `server stop` 时会释放亮屏请求并尝试恢复本次会话保存的 gamma、Intel LUT 和 ICC 关联。色彩模式依赖 SDR 内屏、兼容 Intel 驱动和已安装的荣耀 ICC。手动执行 `display icc set` 则会保存当前用户的 Windows ICC 关联。DDC/CI 屏幕编号随显示器连接情况变化，切换连接后先重新列出屏幕。
+
+触控板设置输出确认的是 HID 报告写入。摄像头开关依赖荣耀摄像头驱动读取其隐私设置，扬声器音效和拾音模式分别依赖 Nahimic 和支持的 Realtek 服务。
+
+## 退出码
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 本地服务器、WMI 通信或响应解析失败 |
+| 2 | 参数错误 |
+| 3 | 权限不足 |
+| 4 | 荣耀 WMI 接口不可用 |
+| 5 | 固件拒绝命令 |
+| 6 | 写入结果无法确认 |
+
+硬件命令与 WMI 调用约定参考 [Honor PC Helper](https://github.com/Wintego/Honor-PC-Helper) 和 [Honor MagicBook Helper](https://github.com/rd-zzzz/Honor-MagicBook-Helper)。`refs/` 仅供本地查阅。相关 MIT 许可见 [licenses](licenses)。各功能的可用性取决于机型和 BIOS，本项目的原生固件写入仍待真机验证。
