@@ -79,7 +79,7 @@ std::wstring xml_escape(std::wstring_view text)
     return escaped;
 }
 
-std::wstring task_xml(const std::wstring& gui, const std::wstring& sid)
+std::wstring task_xml(const std::wstring& backend, const std::wstring& sid)
 {
     return L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
            L"<RegistrationInfo><Description>Start the Honor Manager local backend at sign-in.</Description>"
@@ -92,13 +92,15 @@ std::wstring task_xml(const std::wstring& gui, const std::wstring& sid)
            L"<AllowStartOnDemand>true</AllowStartOnDemand><StartWhenAvailable>false</StartWhenAvailable>"
            L"<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><RunOnlyIfIdle>false</RunOnlyIfIdle>"
            L"<WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>"
-           L"<Actions Context=\"Owner\"><Exec><Command>" + xml_escape(gui) +
-           L"</Command><Arguments>--scheduled-backend</Arguments></Exec></Actions></Task>";
+           L"<Actions Context=\"Owner\"><Exec><Command>" + xml_escape(backend) +
+           L"</Command><Arguments>server run --scheduled</Arguments><WorkingDirectory>" +
+           xml_escape(std::wstring_view(backend).substr(0, backend.find_last_of(L'\\') + 1)) +
+           L"</WorkingDirectory></Exec></Actions></Task>";
 }
 
 enum class Operation { query, add, remove };
 
-HRESULT task(Operation operation, const std::wstring& sid, const std::wstring& gui = {})
+HRESULT task(Operation operation, const std::wstring& sid, const std::wstring& backend = {})
 {
     if (sid.empty()) return E_ACCESSDENIED;
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -128,7 +130,7 @@ HRESULT task(Operation operation, const std::wstring& sid, const std::wstring& g
     if (operation == Operation::query) {
         result = folder->GetTask(name, &registered);
     } else {
-        const Bstr xml(task_xml(gui, sid));
+        const Bstr xml(task_xml(backend, sid));
         const Bstr account(sid);
         VARIANT user{};
         user.vt = VT_BSTR;
@@ -183,16 +185,15 @@ int run_task_helper(bool enabled, std::wstring_view expected_sid)
     const auto sid = account_sid();
     if (sid.empty() || sid != expected_sid) return HRESULT_FROM_WIN32(ERROR_INVALID_OWNER);
     if (!honor::ipc::elevated()) return E_ACCESSDENIED;
-    const auto gui = module_path();
-    if (enabled) {
-        const auto backend = sibling_backend(gui);
-        if (backend.empty()) return HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT);
-    }
-    return task(enabled ? Operation::add : Operation::remove, sid, gui);
+    if (!enabled) return task(Operation::remove, sid);
+    const auto backend = sibling_backend(module_path());
+    if (backend.empty()) return HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT);
+    return task(Operation::add, sid, backend);
 }
 
 int run_scheduled_backend()
 {
+    // Older registered tasks still use the GUI as their entry point.
     if (!honor::ipc::elevated()) return E_ACCESSDENIED;
     const auto gui = module_path();
     const auto backend = sibling_backend(gui);

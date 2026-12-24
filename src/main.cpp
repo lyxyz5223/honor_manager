@@ -9,6 +9,8 @@
 #include "ipc/local_server.hpp"
 
 #include <CLI/CLI.hpp>
+#include <windows.h>
+
 #include <algorithm>
 #include <iostream>
 #include <sstream>
@@ -82,7 +84,12 @@ int print_reply(const Reply& reply)
 int manage_server(const Arguments& arguments)
 {
     const bool upgrade = arguments.size() == 3 && arguments[1] == "upgrade";
-    if (arguments == Arguments{"server", "run"} || upgrade) {
+    const bool scheduled = arguments == Arguments{"server", "run", "--scheduled"};
+    if (scheduled) {
+        FreeConsole();
+        if (!honor::ipc::elevated()) return ERROR_ELEVATION_REQUIRED;
+    }
+    if (arguments == Arguments{"server", "run"} || scheduled || upgrade) {
         if (upgrade) honor::ipc::prepare_elevated_server(arguments[2]);
         honor::start_charger_monitor();
         const auto cleanup = [] {
