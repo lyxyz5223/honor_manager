@@ -51,8 +51,28 @@ else()
     target_link_options(honormanager PRIVATE -static $<$<CONFIG:Release>:-s>)
 endif()
 
+add_executable(honormanager-gui WIN32
+    src/gui/window.cpp
+    src/gui/honormanager-gui.rc
+    src/ipc/local_server.cpp
+)
 set_property(SOURCE src/icons/honormanager-cli.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/icons/honormanager-cli.ico")
+set_property(SOURCE src/gui/honormanager-gui.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/icons/honormanager-gui.ico")
+target_include_directories(honormanager-gui PRIVATE src src/gui)
+target_compile_features(honormanager-gui PRIVATE cxx_std_20)
+target_compile_definitions(honormanager-gui PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(honormanager-gui PRIVATE advapi32 comctl32 user32 gdi32 shell32 ole32)
+add_dependencies(honormanager-gui honormanager)
+if(MSVC)
+    target_compile_options(honormanager-gui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8>)
+    target_link_options(honormanager-gui PRIVATE /MANIFEST:NO)
+    set_property(TARGET honormanager-gui PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+    target_compile_options(honormanager-gui PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>)
+    target_link_options(honormanager-gui PRIVATE -static $<$<CONFIG:Release>:-s>)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

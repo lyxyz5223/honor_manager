@@ -1,0 +1,4 @@
+#include "icons/resource.h"
+
+IDI_HONORMANAGER ICON "icons/honormanager-gui.ico"
+1 24 "honormanager-gui.manifest"
