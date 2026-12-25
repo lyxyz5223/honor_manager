@@ -86,7 +86,7 @@ enum Id {
     screen_label, screen_value, screen_apply, haptics_label, haptics_value, haptics_apply,
     pressure_label, pressure_value, pressure_apply, gesture_label, gesture_value, gesture_switch, gesture_apply,
     touch_note,
-    mic_label, mic_value, mic_apply, sync_label, sync_value, sync_apply, camera_label, camera_value, camera_apply,
+    mic_label, mic_value, mic_apply, sync_label, sync_value, sync_apply, sync_note, camera_label, camera_value, camera_apply,
     speaker_label, speaker_value, speaker_apply, pickup_label, pickup_value, pickup_apply, audio_note,
     startup_label, startup_mode, startup_apply, startup_note, startup_status,
     end_id
@@ -202,7 +202,7 @@ constexpr Combination color_modes[]{{L"关闭并恢复", "off"}, {L"原生", "na
     {L"SDTV 9300K", "sdtv-9300"}, {L"SDTV PAL", "sdtv-pal"}, {L"摄影与印刷", "printing"},
     {L"Game Pro", "game-pro"}, {L"Magic P3", "magic-p3"}, {L"Magic Vivid", "magic-vivid"}};
 constexpr Combination switches[]{{L"开启", "on"}, {L"关闭", "off"}};
-constexpr Combination backlight_modes[]{{L"关闭", "off"}, {L"低", "low"}, {L"高", "high"}, {L"自动（只读）", "auto"}};
+constexpr Combination backlight_modes[]{{L"关闭", "off"}, {L"低", "low"}, {L"高", "high"}, {L"自动", "auto"}};
 constexpr Combination fn_modes[]{{L"多媒体键", "multimedia"}, {L"标准 F1–F12", "function-keys"}};
 constexpr Combination haptics_modes[]{{L"低", "low"}, {L"中", "medium"}, {L"高", "high"}};
 constexpr Combination pressure_modes[]{{L"低", "low"}, {L"高", "high"}};
@@ -332,7 +332,8 @@ public:
         label(touch_note, L"");
 
         option(mic_label, L"麦克风静音", mic_value, mic_apply, mic_modes);
-        option(sync_label, L"持续同步麦克风灯", sync_value, sync_apply, switches);
+        option(sync_label, L"麦克风灯跟随静音", sync_value, sync_apply, switches);
+        label(sync_note, L"开启后，系统中修改麦克风静音也会更新指示灯。");
         option(camera_label, L"摄像头", camera_value, camera_apply, switches);
         option(speaker_label, L"扬声器音效", speaker_value, speaker_apply, speaker_modes);
         option(pickup_label, L"麦克风拾音", pickup_value, pickup_apply, pickup_modes);
@@ -453,10 +454,11 @@ public:
 
         row(mic_label, mic_value, mic_apply, 152);
         row(sync_label, sync_value, sync_apply, 195);
-        row(pickup_label, pickup_value, pickup_apply, 238);
-        row(speaker_label, speaker_value, speaker_apply, 281);
-        row(camera_label, camera_value, camera_apply, 324);
-        place(audio_note, x, 366, span, 111);
+        place(sync_note, x, 229, span, 22);
+        row(pickup_label, pickup_value, pickup_apply, 258);
+        row(speaker_label, speaker_value, speaker_apply, 301);
+        row(camera_label, camera_value, camera_apply, 344);
+        place(audio_note, x, 386, span, 111);
         row(startup_label, startup_mode, startup_apply, 152);
         place(startup_note, x, 194, span, 46);
         place(startup_status, x, 245, span, 75);
@@ -986,7 +988,7 @@ private:
         enable(icc_apply, usable && icc_available_ && selection(icc_name) >= 0);
         enable(awake_on, usable);
         enable(backlight_value, usable && backlight_available_);
-        enable(backlight_apply, usable && backlight_available_ && selection(backlight_value) != 3);
+        enable(backlight_apply, usable && backlight_available_);
         for (const auto id : {timeout_value, timeout_apply}) enable(id, usable && backlight_available_);
         for (const auto id : {fn_value, fn_apply}) enable(id, usable && fn_available_);
         for (const auto id : {screen_value, screen_apply}) enable(id, usable && screen_available_);
@@ -1237,8 +1239,10 @@ private:
         backlight_available_ = !light.empty();
         fn_available_ = !fn.empty();
         select_value(backlight_value, backlight_modes, light);
+        set(timeout_value, wide(field(fields, "backlight_timeout")));
         select_value(fn_value, fn_modes, fn);
         set(keyboard_note, setting_note(fields, "backlight_error") + L"\n" +
+                           setting_note(fields, "backlight_timeout_error") + L"\n" +
                            setting_note(fields, "fn_error"));
     }
 
@@ -1303,9 +1307,14 @@ private:
         refresh_available_ = monitor_ == 0 && !rates_.empty();
         select(refresh_rate, active == rates_.end() ? -1 : static_cast<int>(active - rates_.begin()));
         check(awake_on, field(fields, "awake") == "on");
-        select_value(eye_mode, eye_modes, field(fields, "eye_care"));
+        const auto eye = field(fields, "eye_care");
+        const auto eye_matches = field(fields, "eye_care_matches");
+        select_value(eye_mode, eye_modes, eye == "off" || eye_matches == "yes" ? eye : "");
         const auto active_color = field(fields, "color_mode");
-        select_value(color_mode, color_modes, active_color);
+        const auto color_matches = field(fields, "color_profile_matches");
+        const auto color_lut_matches = field(fields, "color_lut_matches");
+        select_value(color_mode, color_modes, active_color == "off" ||
+            (color_matches == "yes" && color_lut_matches == "yes") ? active_color : "");
         const auto icc = field(fields, "icc");
         const auto slash = icc.find_last_of("\\/");
         const auto icc_file = wide(slash == std::string::npos ? icc : icc.substr(slash + 1));
@@ -1325,7 +1334,12 @@ private:
         icc_available_ = monitor_ == 0 && has_icc_choices && active_color == "off";
         std::wstring profile_note;
         if (connected_ && monitor_ == 0) {
-            if (!active_color.empty() && active_color != "off") {
+            if (color_matches == "no" || color_lut_matches == "no") {
+                profile_note = L"当前屏幕色彩与本程序应用的色彩模式不一致。";
+            } else if (!active_color.empty() && active_color != "off" &&
+                       (color_matches.empty() || color_lut_matches.empty())) {
+                profile_note = L"无法确认当前色彩模式仍然生效。";
+            } else if (!active_color.empty() && active_color != "off") {
                 profile_note = L"关闭当前色彩模式后可更改 ICC。";
             } else if (!has_icc_choices) {
                 profile_note = L"没有找到可选的已安装 ICC 配置。";
@@ -1334,6 +1348,9 @@ private:
         set(icc_note, profile_note);
         auto note = setting_note(fields, "brightness_error");
         if (note.empty()) note = setting_note(fields, "refresh_error");
+        if (note.empty() && monitor_ == 0 && !eye.empty() && eye != "off" && eye_matches != "yes") {
+            note = eye_matches == "no" ? L"当前伽马与本程序应用的护眼模式不一致。" : L"无法读回当前护眼伽马。";
+        }
         set(display_note, monitor_ != requested ? L"显示设备已变化，请刷新后再调节。" : note);
     }
 
@@ -1467,7 +1484,7 @@ private:
             if (!profile.empty()) {
                 submit({"display", "icc", "set", {profile.begin(), profile.end()}});
             }
-        } else if (id == backlight_apply && selection(backlight_value) != 3) {
+        } else if (id == backlight_apply) {
             apply_value(backlight_value, backlight_modes, {"backlight", "set"});
         } else if (id == timeout_apply) {
             const auto seconds = get(timeout_value);

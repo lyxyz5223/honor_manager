@@ -51,6 +51,7 @@ ipc::Reply gui_snapshot(const ipc::Arguments& arguments, const ipc::Dispatch& re
     const auto& page = arguments[1];
     if (page == "keyboard") {
         read("backlight", {"backlight", "get"});
+        read("backlight_timeout", {"backlight", "timeout-get"});
         read("fn", {"fn-lock", "get"});
         return reply;
     }

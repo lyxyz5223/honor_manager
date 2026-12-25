@@ -36,7 +36,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 在「启动设置」可为当前 Windows 账户启用登录自启动。普通模式由注册表启动项运行 GUI，GUI 收起到托盘并拉起普通后台。管理员模式在保存时通过 UAC 注册计划任务，登录时任务直接运行同目录的 `honormanager.exe server run --scheduled`，注册表启动项负责启动托盘 GUI。手动双击 GUI 仍会显示设置窗口。已经设置过管理员自启动的用户可在此页重新保存，让原有计划任务改为直接运行后台。任务可按需运行，在电池供电或离线时也可运行，并且没有运行时限。切换到普通后台或关闭自启动会删除此账户的管理员任务。移动、升级或卸载前，请先关闭管理员自启动并停止后台。
 
-GUI 只在打开页面、刷新、切换显示器或完成设置后读取状态。亮度滑块松手时提交，键盘调整后也可点击「应用亮度」。若功能需要更高权限，点击「管理员启动后台」并在 Windows UAC 中确认。用同一个 Windows 账户授权。已有普通后台会在授权后退出，再由管理员后台接管，依附于旧后台的临时功能随之结束。取消授权会保留当前后台。
+GUI 只在打开页面、刷新、切换显示器或完成设置后读取状态。每次刷新色彩页都会重新读取当前 ICC 关联和 Intel 显示颜色表，并与本程序上次应用的结果核对。亮度滑块松手时提交，键盘调整后也可点击「应用亮度」。若功能需要更高权限，点击「管理员启动后台」并在 Windows UAC 中确认。用同一个 Windows 账户授权。已有普通后台会在授权后退出，再由管理员后台接管，依附于旧后台的临时功能随之结束。取消授权会保留当前后台。
 
 ### 命令行
 
@@ -62,7 +62,7 @@ honormanager server stop
 
 | 功能 | 命令 |
 | --- | --- |
-| 键盘背光 | `backlight get`、`backlight set <off\|low\|high>`、`backlight timeout <0–300 秒>` |
+| 键盘背光 | `backlight get`、`backlight set <off\|low\|high\|auto>`、`backlight timeout <0–300 秒>`、`backlight timeout-get`（DRA-XX / C233 / BIOS 1.14） |
 | 开盖开机 | `lid-power get`、`lid-power set <off\|on>` |
 | Fn Lock | `fn-lock get`、`fn-lock set <multimedia\|function-keys>` |
 | 固件性能模式 | `performance get`、`performance set <smart\|performance>` |
@@ -73,7 +73,7 @@ honormanager server stop
 
 后台监听荣耀固件的充电器事件。通过后台运行 `sensors charger` 可以读取 `warning` 和 `warning_monitor`，GUI 电池页也会在打开或刷新时显示告警。事件 0x296 记为 `weak_or_nonstandard`，表示固件报告功率不足或非标配。断电时清除本次连接的告警。 `none_observed` 只表示监听期间没有收到告警。用 `--direct` 查询时，事件监听状态为 `inactive`。
 
-开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在匹配机型上通过专用入口切换 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时和自动背光兼容路径会明确显示固件已应答、具体值无法回读。传感器返回 `unknown` 表示当前没有可用读数。
+开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在匹配机型上通过专用入口切换 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时兼容路径会明确显示固件已应答、具体值无法回读。传感器返回 `unknown` 表示当前没有可用读数。
 
 ### HUNTER 实验入口
 
@@ -119,9 +119,9 @@ honormanager performance fan set 5 --confirm-original-200w
 | 扬声器音效 | `audio speaker get`、`audio speaker set <smart\|movie\|music\|game\|call>` |
 | 麦克风拾音 | `audio pickup get`、`audio pickup set <single\|group\|ambient>` |
 
-保持亮屏、护眼、色彩模式、处理触控板事件以及持续同步麦克风灯需要运行服务器。触控板手势读取 HID 报告，麦克风灯监听 Core Audio 通知。触控板重新连接后需重新执行相应手势命令。右边缘音量手势由触控板固件执行。
+保持亮屏、护眼、色彩模式、处理触控板事件以及持续同步麦克风灯需要运行服务器。触控板手势读取 HID 报告，麦克风灯监听 Core Audio 通知。`audio mic get` 和 `audio mic set` 读取、设置的是 Windows 默认麦克风的静音状态，不是硬件麦克风隐私开关。F7 指示灯只能写入，固件没有提供回读；`audio mic sync on` 让后台监听 Windows 麦克风静音变化和默认输入设备切换，并把变化同步到指示灯。关闭后，只有通过本程序修改静音时才同步灯光，其他位置导致的静音变化不会更新指示灯。触控板重新连接后需重新执行相应手势命令。右边缘音量手势由触控板固件执行。
 
-正常执行 `server stop` 时会释放亮屏请求并尝试恢复本次会话保存的 gamma、Intel LUT 和 ICC 关联。色彩模式依赖 SDR 内屏、兼容 Intel 驱动和已安装的荣耀 ICC。手动执行 `display icc set` 则会保存当前用户的 Windows ICC 关联。DDC/CI 屏幕编号随显示器连接情况变化，切换连接后先重新列出屏幕。
+正常执行 `server stop` 时会释放亮屏请求并尝试恢复本次会话保存的 gamma、Intel LUT 和 ICC 关联。色彩模式依赖 SDR 内屏、兼容 Intel 驱动和已安装的荣耀 ICC。手动执行 `display icc set` 则会保存当前用户的 Windows ICC 关联。色彩页刷新时同时核对 ICC 关联与 Intel 颜色表；任一项与本程序上次应用的结果不一致，就不再显示原来的选中项，驱动读取失败时显示无法确认。核对依赖后台进程保存的上次应用结果，后台重启后无法确认先前会话的模式。这里只能判断当前颜色表是否仍与本程序应用的一致，不能为其他软件设置的颜色表命名。DDC/CI 屏幕编号随显示器连接情况变化，切换连接后先重新列出屏幕。
 
 触控板设置输出确认的是 HID 报告写入。摄像头开关依赖荣耀摄像头驱动读取其隐私设置，扬声器音效和拾音模式分别依赖 Nahimic 和支持的 Realtek 服务。
 

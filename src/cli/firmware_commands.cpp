@@ -79,13 +79,16 @@ void add_firmware_commands(CLI::App& app)
 {
     auto* backlight = add_setting(app, "backlight", "Manage keyboard backlight",
                                   FirmwareSetting::backlight,
-                                  {{"off", 2}, {"low", 3}, {"high", 4}}, {{"auto", 16}});
+                                  {{"off", 2}, {"low", 3}, {"high", 4}, {"auto", 16}});
+    backlight->add_subcommand("timeout-get", "Read the current firmware idle timeout")->callback([] {
+        std::cout << read_backlight_timeout() << '\n';
+    });
     auto seconds = std::make_shared<unsigned>();
     auto* timeout = backlight->add_subcommand("timeout", "Set idle timeout (0 disables timeout)");
     timeout->add_option("seconds", *seconds)->required()->check(CLI::Range(0, 300));
     timeout->callback([seconds] {
         write_backlight_timeout(*seconds);
-        std::cout << *seconds << " (firmware acknowledged; timeout readback unavailable)\n";
+        std::cout << *seconds << " (firmware acknowledged)\n";
     });
 
     add_setting(app, "lid-power", "Manage power on when opening the lid",
@@ -163,6 +166,12 @@ void add_firmware_commands(CLI::App& app)
                   << " warning=" << alert.warning
                   << " warning_monitor=" << alert.monitoring << '\n';
     });
+    sensors->add_subcommand("charger-diagnostics", "Read the raw firmware adapter field for comparison")
+        ->callback([] {
+            const auto power = read_power();
+            const auto raw = read_charger_adapter_raw();
+            std::cout << "source=" << power_source(power.on_ac) << " adapter_raw=" << raw << '\n';
+        });
     sensors->add_subcommand("power", "Read Windows AC and battery status")->callback([] {
         const auto power = read_power();
         std::cout << "source=" << power_source(power.on_ac) << " battery_percent="

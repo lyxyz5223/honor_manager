@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace honor {
@@ -13,6 +14,7 @@ public:
 
     void apply(const std::wstring& source_profile);
     void restore();
+    std::optional<bool> matches_applied();
 
 private:
     struct Session;

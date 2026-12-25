@@ -273,4 +273,18 @@ void ColorLut::restore()
     session_->changed = false;
 }
 
+std::optional<bool> ColorLut::matches_applied()
+{
+    if (!session_->changed) return std::nullopt;
+    try {
+        const auto current = session_->read();
+        if (session_->applied) {
+            return current && matches(*session_->applied, *current);
+        }
+        return !current.has_value();
+    } catch (const HardwareError&) {
+        return std::nullopt;
+    }
+}
+
 }

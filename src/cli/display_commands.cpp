@@ -276,6 +276,7 @@ struct Library {
     }
 };
 
+constexpr UINT system_scope = 0;
 constexpr UINT user_scope = 1;
 constexpr UINT icc = 0;
 constexpr UINT display_profile = 7;
@@ -285,13 +286,16 @@ std::wstring read_profile(const Display& display)
     using Get = HRESULT (WINAPI*)(UINT, LUID, UINT, UINT, UINT, wchar_t**);
     Library library;
     const auto get = library.function<Get>("ColorProfileGetDisplayDefault");
-    wchar_t* raw = nullptr;
-    const auto result = get(user_scope, display.path.sourceInfo.adapterId, display.path.sourceInfo.id,
-                            icc, display_profile, &raw);
-    std::wstring name = raw ? raw : L"";
-    if (raw) LocalFree(raw);
-    if (FAILED(result)) throw HardwareError(ExitCode::failure, "Could not read the display ICC association");
-    return name;
+    // The user association overrides the machine default, but is absent until first set.
+    for (const auto scope : {user_scope, system_scope}) {
+        wchar_t* raw = nullptr;
+        const auto result = get(scope, display.path.sourceInfo.adapterId, display.path.sourceInfo.id,
+                                icc, display_profile, &raw);
+        std::wstring name = raw ? raw : L"";
+        if (raw) LocalFree(raw);
+        if (SUCCEEDED(result) && !name.empty()) return name;
+    }
+    throw HardwareError(ExitCode::failure, "Could not read the display ICC association");
 }
 
 std::wstring color_directory()
@@ -432,9 +436,31 @@ ipc::Fields display_snapshot(unsigned external_index)
             add("refresh_error", error.what());
         }
         try {
-            add("icc", utf8(read_profile(panel())));
+            const auto profile = read_profile(panel());
+            add("icc", utf8(profile));
+            if (color_lut) {
+                add("color_profile_matches",
+                    _wcsicmp(filename(profile).c_str(), selected_profile.c_str()) == 0 ? "yes" : "no");
+            }
         } catch (const HardwareError& error) {
             add("icc_error", error.what());
+        }
+        if (color_lut) {
+            if (const auto matched = color_lut->matches_applied()) {
+                add("color_lut_matches", *matched ? "yes" : "no");
+            }
+        }
+        if (!ramp_device.empty()) {
+            try {
+                const auto target = panel();
+                DisplayDc dc(target.name);
+                Ramp current{};
+                if (GetDeviceGammaRamp(dc.handle, &current)) {
+                    add("eye_care_matches", current == applied && ramp_device == target.name ? "yes" : "no");
+                }
+            } catch (const HardwareError&) {
+                // A display change can make the last applied gamma unavailable.
+            }
         }
         try {
             WIN32_FIND_DATAW entry{};

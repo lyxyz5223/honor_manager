@@ -91,6 +91,8 @@ Confirmation write_backlight(HonorWmiSession& session, std::uint8_t value)
     }
 
     session.write(with_value(command, 0x10));
+    // Auto is a mode, not one of the brightness levels on the fallback path.
+    if (value == 0x10) return Confirmation::read_back;
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     try {
         session.write(with_value(0x1506, (value - 2) * 50));
@@ -230,6 +232,20 @@ void write_hunter_fan_preset(unsigned level, bool adapter_confirmed, bool origin
     if (reply.size() < 2 || reply[1] != preset) {
         throw HardwareError(ExitCode::write_unconfirmed, "Firmware response did not acknowledge the requested fan preset");
     }
+}
+
+unsigned read_backlight_timeout()
+{
+    if (!is_dra_c233_bios_114()) {
+        throw HardwareError(ExitCode::unsupported, "Backlight timeout readback is verified only for DRA-XX, SKU C233, BIOS 1.14");
+    }
+    HonorWmiSession session;
+    // WmiTable maps 06 12 to GKBT, which returns KBTL and KBTH after the status byte.
+    const auto response = session.call(0x1206);
+    if (response.size() < 3) {
+        throw HardwareError(ExitCode::failure, "Firmware response is missing the backlight timeout");
+    }
+    return response[1] | (static_cast<unsigned>(response[2]) << 8);
 }
 
 void write_backlight_timeout(unsigned seconds)
