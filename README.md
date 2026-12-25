@@ -1,6 +1,16 @@
 # Honor Manager
 
-面向 Windows 的荣耀笔记本硬件命令行工具。使用 C++20、CLI11 和原生 WMI。
+面向 Windows 的荣耀笔记本硬件管理工具。提供原生图形界面、系统托盘、命令行和按需运行的本机后台，使用 C++20、CLI11 和原生 WMI。
+
+## 功能
+
+- 电池与供电：充电上限预设、自定义阈值、解除充电保护，查看供电来源、充电器状态和固件告警
+- 性能与散热：性能模式、HUNTER 模式、风扇档位，查看 CPU 与电池温度和两路风扇转速
+- 显示：内屏亮度、刷新率、护眼模式、保持亮屏、外接显示器亮度控制，以及荣耀色彩预设与 ICC 配置
+- 键盘与开盖：背光亮度与自动模式、背光超时、Fn Lock、开盖开机
+- 触控：触摸屏开关，触控板震动强度、按压灵敏度与手势
+- 音频与隐私：麦克风静音与指示灯同步、摄像头开关、扬声器音效和麦克风拾音模式
+- 桌面与后台：原生图形界面、系统托盘、命令行、按需运行的本机后台，以及普通或管理员自启动
 
 ## 构建
 
@@ -73,11 +83,13 @@ honormanager server stop
 
 后台监听荣耀固件的充电器事件。通过后台运行 `sensors charger` 可以读取 `warning` 和 `warning_monitor`，GUI 电池页也会在打开或刷新时显示告警。事件 0x296 记为 `weak_or_nonstandard`，表示固件报告功率不足或非标配。断电时清除本次连接的告警。 `none_observed` 只表示监听期间没有收到告警。用 `--direct` 查询时，事件监听状态为 `inactive`。
 
-开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在匹配机型上通过专用入口切换 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时兼容路径会明确显示固件已应答、具体值无法回读。传感器返回 `unknown` 表示当前没有可用读数。
+在 DRA-XX / C233 / BIOS 1.14 上，可用 `sensors charger-diagnostics` 采集固件的 `adapter_raw` 原始值，用于对照不同适配器。该字段的含义仍待验证。
 
-### HUNTER 实验入口
+开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在支持的机型上可切换到 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时设置成功表示固件已应答；在 DRA-XX / C233 / BIOS 1.14 上可用 `backlight timeout-get` 读取，其他机型暂不支持回读。传感器返回 `unknown` 表示当前没有可用读数。
 
-实验入口仅匹配 `DRA-XX / C233 / BIOS 1.14`。要求接通交流电且电量读数至少 20%。进入前先切到普通高性能，并核对已接荣耀原装 200 W 适配器或荣耀 135 W PD 适配器。通过选项确认所用适配器，程序同时检查 Windows 的供电状态。两次调用可以在管理员后台执行，也可在管理员终端加上全局 `--direct` 执行。
+### HUNTER 模式
+
+HUNTER 模式目前仅在 `DRA-XX / C233 / BIOS 1.14` 上验证。要求接通交流电且电量读数至少 20%。进入前先切到普通高性能，并核对已接荣耀原装 200 W 适配器或荣耀 135 W PD 适配器。通过选项确认所用适配器，程序同时检查 Windows 的供电状态。两次调用可以在管理员后台执行，也可在管理员终端加上全局 `--direct` 执行。
 
 ```text
 honormanager performance experiment hunter --confirm-oem-adapter
@@ -85,7 +97,7 @@ honormanager performance get
 honormanager performance experiment performance
 ```
 
-实验入口只发送已观察到的档位命令，按固件回读判断结果，回读不符时返回退出码 6。已在该配置上通过 CLI 实测进入 HUNTER 和退回普通高性能。GUI 的「性能与开盖」页沿用同一后台路径，进入 HUNTER 时会提示核对适配器。
+切换只发送已观察到的档位命令，按固件回读判断结果，回读不符时返回退出码 6。已在该配置上通过 CLI 实测进入 HUNTER 和退回普通高性能。GUI 的「性能与开盖」页沿用同一后台路径，进入 HUNTER 时会提示核对适配器。
 
 ### HUNTER 风扇预设
 
@@ -114,16 +126,19 @@ honormanager performance fan set 5 --confirm-original-200w
 | 触摸屏 | `touchscreen get`、`touchscreen set <on\|off>` |
 | 触控板 | `touchpad haptics <low\|medium\|high>`、`touchpad pressure <low\|high>` |
 | 触控板手势 | `touchpad gesture <brightness\|volume\|quick-settings\|corners> <on\|off>` |
+| 触控板诊断 | `touchpad diagnostics`，查询 HID 集合和报告长度 |
 | 麦克风静音与灯 | `audio mic get`、`audio mic set <muted\|unmuted>`、`audio mic sync <on\|off>` |
 | 摄像头 | `camera get`、`camera set <on\|off>` |
 | 扬声器音效 | `audio speaker get`、`audio speaker set <smart\|movie\|music\|game\|call>` |
 | 麦克风拾音 | `audio pickup get`、`audio pickup set <single\|group\|ambient>` |
 
-保持亮屏、护眼、色彩模式、处理触控板事件以及持续同步麦克风灯需要运行服务器。触控板手势读取 HID 报告，麦克风灯监听 Core Audio 通知。`audio mic get` 和 `audio mic set` 读取、设置的是 Windows 默认麦克风的静音状态，不是硬件麦克风隐私开关。F7 指示灯只能写入，固件没有提供回读；`audio mic sync on` 让后台监听 Windows 麦克风静音变化和默认输入设备切换，并把变化同步到指示灯。关闭后，只有通过本程序修改静音时才同步灯光，其他位置导致的静音变化不会更新指示灯。触控板重新连接后需重新执行相应手势命令。右边缘音量手势由触控板固件执行。
+保持亮屏、护眼、色彩模式、处理触控板事件以及持续同步麦克风灯需要运行服务器。触控板手势读取 HID 报告。`audio mic get` 和 `audio mic set` 读取、设置的是 Windows 默认麦克风的静音状态，不是硬件麦克风隐私开关。F7 指示灯只能写入，固件没有提供回读；`audio mic sync on` 让后台监听 Windows 麦克风静音变化和默认输入设备切换，并把变化同步到指示灯。关闭后，只有通过本程序修改静音时才同步灯光，其他位置导致的静音变化不会更新指示灯。触控板重新连接后需重新执行相应手势命令。右边缘音量手势由触控板固件执行。
 
 正常执行 `server stop` 时会释放亮屏请求并尝试恢复本次会话保存的 gamma、Intel LUT 和 ICC 关联。色彩模式依赖 SDR 内屏、兼容 Intel 驱动和已安装的荣耀 ICC。手动执行 `display icc set` 则会保存当前用户的 Windows ICC 关联。色彩页刷新时同时核对 ICC 关联与 Intel 颜色表；任一项与本程序上次应用的结果不一致，就不再显示原来的选中项，驱动读取失败时显示无法确认。核对依赖后台进程保存的上次应用结果，后台重启后无法确认先前会话的模式。这里只能判断当前颜色表是否仍与本程序应用的一致，不能为其他软件设置的颜色表命名。DDC/CI 屏幕编号随显示器连接情况变化，切换连接后先重新列出屏幕。
 
 触控板设置输出确认的是 HID 报告写入。摄像头开关依赖荣耀摄像头驱动读取其隐私设置，扬声器音效和拾音模式分别依赖 Nahimic 和支持的 Realtek 服务。
+
+用 `py -3.12 .\tools\Observe-Touchpad.py --windows-status` 可以只读查询 Windows 识别到的触摸板能力，无需 Frida。在荣耀电脑管家提供对应选项的机型上，可在管理员 PowerShell 中用装有 Frida 的 Python 运行 `py -3.12 .\tools\Observe-Touchpad.py --setting haptics`，按提示修改单项并恢复。日志保存到 `build-observations/TouchpadHid-*/touchpad-hid.jsonl`。
 
 ## 退出码
 
