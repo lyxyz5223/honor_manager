@@ -279,7 +279,7 @@ public:
         label(refresh_label, L"刷新率");
         combo(refresh_rate);
         button(refresh_apply, L"应用刷新率");
-        create(awake_on, WC_BUTTONW, L"保持亮屏", WS_TABSTOP | BS_AUTOCHECKBOX);
+        create(awake_on, WC_BUTTONW, L"由本程序保持亮屏", WS_TABSTOP | BS_AUTOCHECKBOX);
         label(eye_label, L"护眼模式");
         combo(eye_mode, eye_modes);
         button(eye_apply, L"应用护眼");
@@ -1205,7 +1205,17 @@ private:
         battery_available_ = !first.empty() && !last.empty();
         set(charge_begin, wide(first));
         set(charge_end, wide(last));
-        set(battery_note, setting_note(fields, "battery_error"));
+        int current_preset = -1;
+        if (first == "40" && last == "70") current_preset = 0;
+        if (first == "70" && last == "90") current_preset = 1;
+        if (first == "95" && last == "100") current_preset = 2;
+        select(preset, current_preset);
+        auto battery_status = setting_note(fields, "battery_error");
+        if (battery_available_) {
+            if (first == "0" && last == "100") battery_status = L"充电限制已关闭。";
+            else if (current_preset < 0) battery_status = L"当前使用自定义充电区间。";
+        }
+        set(battery_note, battery_status);
         const auto adapter = field(fields, "charger_adapter");
         const auto watts = field(fields, "charger_watts");
         if (adapter == "barrel") set(charger_info, L"圆口适配器");

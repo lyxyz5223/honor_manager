@@ -14,6 +14,7 @@ extern "C" {
 #include <atomic>
 #include <iostream>
 #include <set>
+#include <sstream>
 #include <thread>
 
 namespace honor {
@@ -125,12 +126,13 @@ void touchscreen_control(int wanted)
     std::cout << (off ? "off" : "on") << '\n';
 }
 
-File open_touchpad()
+File open_touchpad(std::ostream* diagnostics = nullptr)
 {
     GUID hid{};
     HidD_GetHidGuid(&hid);
     Devices devices{SetupDiGetClassDevsW(&hid, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)};
     if (devices.handle == INVALID_HANDLE_VALUE) device_error("Enumerate HID interfaces", GetLastError());
+    bool found = false;
     for (DWORD i = 0;; ++i) {
         SP_DEVICE_INTERFACE_DATA info{};
         info.cbSize = sizeof(info);
@@ -150,20 +152,38 @@ File open_touchpad()
         if (probe.get() == INVALID_HANDLE_VALUE) continue;
         HIDD_ATTRIBUTES attr{};
         attr.Size = sizeof(attr);
-        if (!HidD_GetAttributes(probe.get(), &attr) ||
-            !((attr.VendorID == 0x27C6 && attr.ProductID == 0x0F9A) ||
-              (attr.VendorID == 0x35CC && attr.ProductID == 0x0104))) continue;
+        if (!HidD_GetAttributes(probe.get(), &attr)) continue;
+        const bool supported_device = (attr.VendorID == 0x27C6 && attr.ProductID == 0x0F9A) ||
+                                      (attr.VendorID == 0x35CC && attr.ProductID == 0x0104);
+        const bool observed_device = attr.VendorID == 0x347D && attr.ProductID == 0x7853;
+        if (!supported_device && !(diagnostics && observed_device)) continue;
         PHIDP_PREPARSED_DATA data = nullptr;
         if (!HidD_GetPreparsedData(probe.get(), &data)) continue;
         HIDP_CAPS caps{};
         const auto status = HidP_GetCaps(data, &caps);
         HidD_FreePreparsedData(data);
-        if (status != HIDP_STATUS_SUCCESS || caps.UsagePage != 0xFF00 || caps.Usage != 1 ||
-            caps.InputReportByteLength != 9 || caps.OutputReportByteLength != 9) continue;
+        if (status != HIDP_STATUS_SUCCESS) continue;
+        const bool vendor_collection = caps.UsagePage == 0xFF00 && caps.Usage == 1;
+        const bool supported = supported_device && vendor_collection &&
+                               caps.InputReportByteLength == 9 && caps.OutputReportByteLength == 9;
+        if (diagnostics) {
+            std::ostringstream line;
+            line << std::hex << "vid=" << attr.VendorID << " pid=" << attr.ProductID
+                 << " usage_page=" << caps.UsagePage << " usage=" << caps.Usage << std::dec
+                 << " input_bytes=" << caps.InputReportByteLength
+                 << " output_bytes=" << caps.OutputReportByteLength
+                 << " feature_bytes=" << caps.FeatureReportByteLength
+                 << " honor_manager_controls=" << (supported ? "supported" : "unsupported");
+            *diagnostics << line.str() << '\n';
+            found = true;
+            continue;
+        }
+        if (!supported) continue;
         auto handle = open(GENERIC_READ | GENERIC_WRITE);
         if (handle.get() == INVALID_HANDLE_VALUE) device_error("Open HONOR touchpad", GetLastError());
         return handle;
     }
+    if (found) return {};
     throw HardwareError(ExitCode::unsupported, "No compatible HONOR touchpad HID collection");
 }
 
@@ -303,6 +323,8 @@ void add_touch_commands(CLI::App& app, bool background)
 
     auto* pad = app.add_subcommand("touchpad", "Manage supported HONOR touchpads");
     pad->require_subcommand(1, 1);
+    pad->add_subcommand("diagnostics", "List touchpad HID collection capabilities without sending reports")
+        ->callback([] { open_touchpad(&std::cout); });
     choice_command(*pad, "haptics", "Set vibration strength", {"low", "medium", "high"}, [](const auto& value) {
         auto handle = open_touchpad();
         touchpad_write(handle.get(), 0x02, value == "low" ? 0 : value == "medium" ? 1 : 2);
