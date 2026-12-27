@@ -52,7 +52,11 @@ struct ComPtr {
     ComPtr(const ComPtr&) = delete;
     ComPtr& operator=(const ComPtr&) = delete;
     ~ComPtr() { if (value) value->Release(); }
-    T* operator->() const { return value; }
+    T* operator->() const
+    {
+        if (!value) throw HardwareError(ExitCode::failure, "WMI returned no interface object");
+        return value;
+    }
 };
 
 struct Bstr {
@@ -73,6 +77,7 @@ struct Variant : VARIANT {
 
 std::wstring string_property(IWbemClassObject* object, const wchar_t* name)
 {
+    if (!object) throw HardwareError(ExitCode::failure, "WMI returned no instance object");
     Variant property;
     check(object->Get(name, 0, &property, nullptr, nullptr), "Read WMI instance property");
     return property.vt == VT_BSTR && property.bstrVal ? property.bstrVal : L"";
@@ -245,6 +250,13 @@ unsigned monitor_brightness(int requested)
                                     nullptr, &pending.value), "Set monitor brightness");
     ComPtr<IWbemClassObject> output;
     check(pending->GetResultObject(timeout_ms, &output.value), "Wait for monitor brightness");
+    if (!output.value) {
+        // Some providers apply the change without returning a method output object.
+        const auto actual = read_brightness(root);
+        if (actual == static_cast<unsigned>(requested)) return actual;
+        throw HardwareError(ExitCode::write_unconfirmed, "Brightness method returned no result; current brightness is " +
+                            std::to_string(actual) + "%");
+    }
     Variant status;
     check(output->Get(L"ReturnValue", 0, &status, nullptr, nullptr), "Read brightness return code");
     if ((status.vt != VT_I4 && status.vt != VT_UI4) || status.ulVal != 0) {
@@ -317,6 +329,7 @@ std::vector<std::uint8_t> HonorWmiSession::call(std::uint64_t command)
           "Invoke Honor WMI method");
     ComPtr<IWbemClassObject> output;
     check(call_result->GetResultObject(timeout_ms, &output.value), "Wait for Honor WMI response");
+    if (!output.value) throw HardwareError(ExitCode::failure, "Honor WMI returned no method result");
 
     Variant response;
     check(output->Get(L"u8Output", 0, &response, nullptr, nullptr), "Read WMI output");
