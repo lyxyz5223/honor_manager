@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(honormanager VERSION 0.1.0 LANGUAGES CXX)
+project(honormanager VERSION 0.2.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "honormanager requires Windows")
