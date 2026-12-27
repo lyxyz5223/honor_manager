@@ -1,4 +1,5 @@
 #include "features/charger_monitor.hpp"
+#include "log.hpp"
 #include "features/sensors.hpp"
 #include "hardware/honor_wmi.hpp"
 
@@ -39,6 +40,7 @@ void receive_event(std::uint16_t code)
     case 0x2C2: value = Warning::thunderbolt_power_error; break;
     default: return;
     }
+    log::write(log::Channel::server, "charger_firmware_event", {}, code);
     std::lock_guard lock(state_mutex);
     if (state.monitor != Monitor::listening && state.monitor != Monitor::starting) return;
     if (state.on_ac) {
@@ -115,7 +117,10 @@ void watch_charger(std::stop_token stop)
         }
         const std::stop_callback wake(stop, [&] { SetEvent(resources.stop_signal); });
         if (stop.stop_requested()) return;
-        HonorWmiEvents events(receive_event, [] { set_monitor(Monitor::unavailable); });
+        HonorWmiEvents events(receive_event, [] {
+            set_monitor(Monitor::unavailable);
+            log::write(log::Channel::server, "charger_monitor_disconnected");
+        });
         {
             std::lock_guard lock(state_mutex);
             if (state.monitor == Monitor::starting) state.monitor = Monitor::listening;
@@ -129,8 +134,10 @@ void watch_charger(std::stop_token stop)
             }
         }
     } catch (const HardwareError& error) {
+        log::write(log::Channel::server, "charger_monitor_failed", error.what(), static_cast<long>(error.code));
         set_monitor(error.code == ExitCode::access_denied ? Monitor::access_denied : Monitor::unavailable);
-    } catch (const std::exception&) {
+    } catch (const std::exception& error) {
+        log::write(log::Channel::server, "charger_monitor_failed", error.what(), 1);
         set_monitor(Monitor::unavailable);
     }
 }

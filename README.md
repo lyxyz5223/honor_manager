@@ -140,6 +140,10 @@ honormanager performance fan set 5 --confirm-original-200w
 
 用 `py -3.12 .\tools\Observe-Touchpad.py --windows-status` 可以只读查询 Windows 识别到的触摸板能力，无需 Frida。在荣耀电脑管家提供对应选项的机型上，可在管理员 PowerShell 中用装有 Frida 的 Python 运行 `py -3.12 .\tools\Observe-Touchpad.py --setting haptics`，按提示修改单项并恢复。日志保存到 `build-observations/TouchpadHid-*/touchpad-hid.jsonl`。
 
+## 日志
+
+日志位于 `%LOCALAPPDATA%\HonorManager\logs`。`cli.log` 记录命令结果和直连错误，`server.log` 记录后台启停、请求、硬件错误和已识别的充电器固件事件，`gui.log` 记录界面启停、连接错误和自启动设置结果。时间为 UTC。每份日志到 1 MiB 时轮转，保留一份 `*.previous.log`。
+
 ## 退出码
 
 | 退出码 | 含义 |

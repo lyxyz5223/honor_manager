@@ -1,6 +1,7 @@
 #include "icons/resource.h"
 #include "gui/startup_task.hpp"
 #include "ipc/local_server.hpp"
+#include "log.hpp"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -1037,6 +1038,13 @@ private:
                     } catch (const std::exception& error) {
                         result.change = Reply{1, {}, error.what()};
                     }
+                    if (result.change && server_action != ServerAction::none) {
+                        constexpr const char* events[]{"", "server_start", "server_elevate", "server_stop"};
+                        honor::log::write(honor::log::Channel::gui, events[static_cast<int>(server_action)],
+                                          result.change->error, result.change->code);
+                    } else if (result.change && result.change->code != 0) {
+                        honor::log::write(honor::log::Channel::gui, "request_failed", {}, result.change->code);
+                    }
                     if (page == startup_page) {
                         result.snapshot = honor::ipc::request({"server", "privilege"});
                         if (result.snapshot.code == 0) {
@@ -1049,6 +1057,7 @@ private:
                         result.snapshot = honor::ipc::request(query);
                     }
                 } catch (const std::exception& error) {
+                    honor::log::write(honor::log::Channel::gui, "refresh_failed", error.what(), 1);
                     result.snapshot = {1, {}, error.what()};
                 }
                 std::lock_guard lock(box->mutex);
@@ -1410,10 +1419,12 @@ private:
                     task_result = honor::startup::configure_task(mode == 2);
                 }
             } catch (const std::exception& error) {
+                honor::log::write(honor::log::Channel::gui, "startup_task_failed", error.what(), 1);
                 set(startup_status, wide(error.what()));
                 return;
             }
             if (FAILED(task_result)) {
+                honor::log::write(honor::log::Channel::gui, "startup_task_failed", {}, task_result);
                 if (task_result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
                     set(startup_status, L"已取消管理员授权，未保存自启动设置。");
                 } else if (task_result == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER)) {
@@ -1428,6 +1439,8 @@ private:
                 return;
             }
             const auto result = save_startup(mode);
+            honor::log::write(honor::log::Channel::gui, "startup_settings",
+                              mode == 2 ? "administrator" : mode == 1 ? "standard" : "disabled", result);
             if (result != ERROR_SUCCESS && mode == 2 && !had_task) honor::startup::configure_task(false);
             set(startup_status, result == ERROR_SUCCESS ?
                 (mode == 2 ? L"管理员计划任务和托盘启动项已保存，下次登录生效。" :
@@ -1572,6 +1585,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show)
         if (owner != 0) AllowSetForegroundWindow(owner);
         return PostMessageW(existing, show_settings, 0, 0) ? 0 : 1;
     }
+    honor::log::write(honor::log::Channel::gui, "starting",
+                      login == LoginLaunch::manual ? "manual" : "logon");
     INITCOMMONCONTROLSEX controls{sizeof(INITCOMMONCONTROLSEX), ICC_WIN95_CLASSES | ICC_BAR_CLASSES};
     if (!InitCommonControlsEx(&controls)) return 1;
     WNDCLASSEXW klass{};
@@ -1592,7 +1607,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show)
     const auto hwnd = CreateWindowExW(WS_EX_CONTROLPARENT, window_class, window_title,
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
         MulDiv(900, dpi, 96), MulDiv(677, dpi, 96), nullptr, nullptr, instance, &login);
-    if (!hwnd) return 1;
+    if (!hwnd) {
+        honor::log::write(honor::log::Channel::gui, "window_creation_failed", {}, GetLastError());
+        return 1;
+    }
     if (login == LoginLaunch::manual) ShowWindow(hwnd, show);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
@@ -1601,5 +1619,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int show)
             DispatchMessageW(&message);
         }
     }
+    honor::log::write(honor::log::Channel::gui, "stopped", {}, static_cast<long>(message.wParam));
     return static_cast<int>(message.wParam);
 }

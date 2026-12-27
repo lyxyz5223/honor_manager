@@ -35,6 +35,7 @@ add_executable(honormanager
     src/hardware/honor_wmi.cpp
     src/hardware/machine_model.cpp
     src/ipc/local_server.cpp
+    src/log.cpp
 )
 target_include_directories(honormanager PRIVATE src)
 target_compile_features(honormanager PRIVATE cxx_std_20)
@@ -56,6 +57,7 @@ add_executable(honormanager-gui WIN32
     src/gui/window.cpp
     src/gui/honormanager-gui.rc
     src/ipc/local_server.cpp
+    src/log.cpp
 )
 set_property(SOURCE src/icons/honormanager-cli.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/icons/honormanager-cli.ico")

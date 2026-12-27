@@ -1,4 +1,5 @@
 #include "cli/audio_commands.hpp"
+#include "log.hpp"
 #include "cli/device_options.hpp"
 #include "hardware/honor_wmi.hpp"
 
@@ -320,8 +321,10 @@ void watch_mute(std::stop_token stop, std::promise<void> ready)
                     sync_led(current);
                     last = current;
                 }
-            } catch (const HardwareError&) {
+            } catch (const HardwareError& error) {
                 // Reattempt on the next endpoint or volume event.
+                log::write(log::Channel::server, "microphone_led_sync_failed", error.what(),
+                           static_cast<long>(error.code));
             }
         }
     } catch (...) {
@@ -345,6 +348,7 @@ void set_audio_sync(bool enabled, bool background)
         try { result.get(); } catch (...) { stop_audio_sync(); throw; }
     }
     std::cout << (enabled ? "on" : "off") << '\n';
+    log::write(log::Channel::server, "microphone_led_sync", enabled ? "enabled" : "disabled");
 }
 
 struct RealtekService {

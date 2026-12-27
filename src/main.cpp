@@ -7,6 +7,7 @@
 #include "gui/snapshot.hpp"
 #include "hardware/honor_wmi.hpp"
 #include "ipc/local_server.hpp"
+#include "log.hpp"
 
 #include <CLI/CLI.hpp>
 #include <windows.h>
@@ -19,6 +20,7 @@ namespace {
 
 using honor::ipc::Arguments;
 using honor::ipc::Reply;
+using honor::log::Channel;
 
 int execute(const Arguments& arguments, bool background = false)
 {
@@ -38,9 +40,13 @@ int execute(const Arguments& arguments, bool background = false)
     } catch (const CLI::ParseError& error) {
         return app.exit(error) == 0 ? 0 : static_cast<int>(honor::ExitCode::usage);
     } catch (const honor::HardwareError& error) {
+        if (!background && error.code != honor::ExitCode::usage) {
+            honor::log::write(Channel::cli, "hardware_failed", error.what(), static_cast<long>(error.code));
+        }
         std::cerr << "honormanager: " << error.what() << '\n';
         return static_cast<int>(error.code);
     } catch (const std::exception& error) {
+        if (!background) honor::log::write(Channel::cli, "command_failed", error.what(), 1);
         std::cerr << "honormanager: " << error.what() << '\n';
         return static_cast<int>(honor::ExitCode::failure);
     }
@@ -68,10 +74,27 @@ Reply dispatch_cli(const Arguments& arguments)
     return {code, output.str(), error.str()};
 }
 
+std::string_view command_group(const Arguments& arguments, std::size_t index = 0)
+{
+    constexpr std::string_view groups[]{"battery", "performance", "backlight", "fn-lock", "lid-power",
+        "sensors", "display", "touchpad", "touchscreen", "camera", "audio", "server"};
+    const auto group = index < arguments.size() ? std::string_view(arguments[index]) : std::string_view{};
+    return std::find(std::begin(groups), std::end(groups), group) != std::end(groups) ? group : "unknown_command";
+}
+
 Reply dispatch(const Arguments& arguments)
 {
-    if (!arguments.empty() && arguments.front() == "gui") return honor::gui_snapshot(arguments, dispatch_cli);
-    return dispatch_cli(arguments);
+    if (!arguments.empty() && arguments.front() == "gui") {
+        auto reply = honor::gui_snapshot(arguments, dispatch_cli);
+        for (const auto& [key, value] : reply.fields) {
+            if (key.ends_with("_error")) honor::log::write(Channel::server, key, value);
+        }
+        return reply;
+    }
+    auto reply = dispatch_cli(arguments);
+    honor::log::write(Channel::server, command_group(arguments),
+                      reply.code == static_cast<int>(honor::ExitCode::usage) ? "" : reply.error, reply.code);
+    return reply;
 }
 
 int print_reply(const Reply& reply)
@@ -87,11 +110,12 @@ int manage_server(const Arguments& arguments)
     const bool scheduled = arguments == Arguments{"server", "run", "--scheduled"};
     if (scheduled) {
         FreeConsole();
-        if (!honor::ipc::elevated()) return ERROR_ELEVATION_REQUIRED;
+        if (!honor::ipc::elevated()) {
+            honor::log::write(Channel::server, "start_failed", "Scheduled backend requires elevation", ERROR_ELEVATION_REQUIRED);
+            return ERROR_ELEVATION_REQUIRED;
+        }
     }
     if (arguments == Arguments{"server", "run"} || scheduled || upgrade) {
-        if (upgrade) honor::ipc::prepare_elevated_server(arguments[2]);
-        honor::start_charger_monitor();
         const auto cleanup = [] {
             honor::stop_charger_monitor();
             honor::stop_touchpad_listener();
@@ -99,11 +123,18 @@ int manage_server(const Arguments& arguments)
             honor::release_display_overrides();
         };
         try {
+            honor::log::write(Channel::server, "starting", honor::ipc::elevated() ? "administrator" : "standard");
+            if (upgrade) honor::ipc::prepare_elevated_server(arguments[2]);
+            honor::start_charger_monitor();
             honor::ipc::serve(dispatch, cleanup);
-        } catch (...) {
-            try { cleanup(); } catch (const std::exception&) {}
+        } catch (const std::exception& error) {
+            honor::log::write(Channel::server, "server_failed", error.what(), 1);
+            try { cleanup(); } catch (const std::exception& cleanup_error) {
+                honor::log::write(Channel::server, "cleanup_failed", cleanup_error.what(), 1);
+            }
             throw;
         }
+        honor::log::write(Channel::server, "stopped");
         return 0;
     }
     if (arguments == Arguments{"server", "start"}) return print_reply(honor::ipc::start());
@@ -118,11 +149,8 @@ int manage_server(const Arguments& arguments)
     return static_cast<int>(honor::ExitCode::usage);
 }
 
-}
-
-int main(int argc, char** argv)
+int run(const Arguments& arguments)
 {
-    const Arguments arguments(argv + 1, argv + argc);
     try {
         if (!arguments.empty() && arguments.front() == "server") return manage_server(arguments);
         if (!arguments.empty() && arguments.front() == "--direct") {
@@ -140,8 +168,25 @@ int main(int argc, char** argv)
         }
         return print_reply(honor::ipc::request(arguments));
     } catch (const std::exception& error) {
+        honor::log::write(Channel::cli, "execution_failed", error.what(), 1);
         std::cerr << "honormanager: " << error.what()
                   << '\n';
         return static_cast<int>(honor::ExitCode::failure);
     }
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    const Arguments arguments(argv + 1, argv + argc);
+    const auto result = run(arguments);
+    const bool direct = !arguments.empty() && arguments[0] == "--direct";
+    const bool backend = arguments.size() >= 2 && arguments[0] == "server" &&
+                         (arguments[1] == "run" || arguments[1] == "upgrade");
+    if (!backend) {
+        honor::log::write(Channel::cli, command_group(arguments, direct ? 1 : 0),
+                          direct ? "direct" : "cli", result);
+    }
+    return result;
 }

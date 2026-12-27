@@ -1,4 +1,5 @@
 #include "ipc/local_server.hpp"
+#include "log.hpp"
 
 #include <windows.h>
 #include <objbase.h>
@@ -236,6 +237,7 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
                                       1, capacity, capacity, 0, &attributes);
     if (raw == INVALID_HANDLE_VALUE) fail("Create local server pipe");
     Handle pipe(raw);
+    log::write(log::Channel::server, "ready");
     bool stop = false;
     while (!stop) {
         Operation operation;
@@ -267,6 +269,7 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
                     reply = dispatch(args);
                 }
             } catch (const std::exception& error) {
+                log::write(log::Channel::server, "request_failed", error.what(), 1);
                 reply = {1, {}, std::string(error.what()) + '\n'};
             }
             Arguments fields{std::string(protocol), std::to_string(reply.code), reply.output, reply.error};
@@ -277,8 +280,9 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
             send(pipe.get(), pack(fields), io_timeout);
             // Wait for the caller to consume the reply before disconnecting the pipe.
             receive(pipe.get(), io_timeout);
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
             // A timed-out or disconnected client must not stop the server.
+            log::write(log::Channel::server, "connection_failed", error.what(), 1);
         }
         DisconnectNamedPipe(pipe.get());
     }
