@@ -96,6 +96,18 @@ ChargerStatus read_charger_status()
     return status;
 }
 
+unsigned read_charger_adapter_raw()
+{
+    if (!is_dra_c233_bios_114()) {
+        throw HardwareError(ExitCode::unsupported, "The raw adapter query is available only on DRA-XX, SKU C233, BIOS 1.14");
+    }
+    HonorWmiSession session;
+    // WmiTable maps 02 0E to GADI. Selector 01 returns a word whose meaning is unverified.
+    const auto value = word_at(session.call(0x010E02), 1);
+    if (!value) throw HardwareError(ExitCode::failure, "Firmware response is missing the raw adapter value");
+    return *value;
+}
+
 const char* charger_adapter_name(const ChargerStatus& status)
 {
     if (status.barrel_detected) return "barrel";

@@ -32,6 +32,7 @@ Temperatures read_temperatures();
 FanSpeeds read_fan(unsigned index);
 PowerStatus read_power();
 ChargerStatus read_charger_status();
+unsigned read_charger_adapter_raw();
 const char* charger_adapter_name(const ChargerStatus& status);
 
 }
