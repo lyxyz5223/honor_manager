@@ -38,12 +38,12 @@ Temperatures read_temperatures()
     return readings;
 }
 
-FanSpeeds read_fan(unsigned index)
+FanSpeeds read_fan(unsigned index, bool raw)
 {
     HonorWmiSession session;
     const auto response = read_optional(session, 0x0802 | (index << 16));
     auto actual = word_at(response, 1);
-    if (actual && *actual > 8000) actual.reset();
+    if (!raw && actual && *actual > 8000) actual.reset();
     return {actual, word_at(response, 3)};
 }
 

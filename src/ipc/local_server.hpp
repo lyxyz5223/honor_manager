@@ -24,6 +24,7 @@ using Arguments = std::vector<std::string>;
 using Dispatch = std::function<Reply(const Arguments&)>;
 
 Reply request(const Arguments& arguments);
+Reply stop_if_running();
 void serve(const Dispatch& dispatch, const std::function<void()>& on_stop);
 Reply start();
 Reply start_sibling_server();

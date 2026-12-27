@@ -101,14 +101,37 @@ void add_firmware_commands(CLI::App& app)
     struct HunterOptions {
         std::string mode;
         bool adapter_confirmed = false;
+        bool from_smart = false;
     };
     auto hunter = std::make_shared<HunterOptions>();
-    experiment->add_option("mode", hunter->mode)->required()->check(CLI::IsMember({"hunter", "performance"}));
+    experiment->add_option("mode", hunter->mode)->required()->check(CLI::IsMember({"hunter", "performance", "smart"}));
     experiment->add_flag("--confirm-oem-adapter", hunter->adapter_confirmed,
                          "Confirm the original 200 W adapter or HONOR 135 W PD adapter is connected");
+    experiment->add_flag("--from-smart", hunter->from_smart,
+                         "Allow a direct firmware switch from smart mode to HUNTER");
     experiment->callback([hunter] {
-        write_hunter_experiment(hunter->mode == "hunter", hunter->adapter_confirmed);
+        const auto target = hunter->mode == "hunter" ? HunterTarget::hunter :
+                            hunter->mode == "smart" ? HunterTarget::smart : HunterTarget::performance;
+        write_hunter_experiment(target, hunter->adapter_confirmed, hunter->from_smart);
         std::cout << hunter->mode << '\n';
+    });
+
+    auto selected_profile = std::make_shared<HunterOptions>();
+    auto* select = performance->add_subcommand("select", "Switch directly from the current performance mode");
+    select->add_option("mode", selected_profile->mode)->required()->check(CLI::IsMember({"smart", "performance", "hunter"}));
+    select->add_flag("--confirm-oem-adapter", selected_profile->adapter_confirmed,
+                     "Confirm the original 200 W adapter or HONOR 135 W PD adapter is connected");
+    select->callback([selected_profile] {
+        const auto target = selected_profile->mode == "hunter" ? HunterTarget::hunter :
+                            selected_profile->mode == "smart" ? HunterTarget::smart : HunterTarget::performance;
+        const auto raw = static_cast<std::uint8_t>(target);
+        if (target == HunterTarget::hunter ||
+            read_setting(FirmwareSetting::performance) == static_cast<std::uint8_t>(HunterTarget::hunter)) {
+            write_hunter_experiment(target, selected_profile->adapter_confirmed, true);
+        } else {
+            write_setting(FirmwareSetting::performance, raw);
+        }
+        std::cout << selected_profile->mode << '\n';
     });
 
     auto* fan_presets = performance->add_subcommand("fan", "Manage captured HUNTER fan presets");
@@ -138,7 +161,8 @@ void add_firmware_commands(CLI::App& app)
     set_fan->callback([fan_options] {
         write_hunter_fan_preset(fan_options->level, fan_options->adapter_confirmed,
                                 fan_options->original_200w_confirmed);
-        std::cout << "requested_preset=" << fan_options->level << " firmware_acknowledged=true\n";
+        std::cout << "requested_preset=" << fan_options->level << " firmware_acknowledged=true"
+                  << " verified_preset=" << fan_options->level << '\n';
     });
 
     auto* sensors = app.add_subcommand("sensors", "Read power and firmware sensors");
@@ -149,12 +173,14 @@ void add_firmware_commands(CLI::App& app)
                   << " battery_c=" << display_number(readings.battery) << '\n';
     });
     auto number = std::make_shared<unsigned>();
+    auto raw_fan = std::make_shared<bool>();
     auto* fan = sensors->add_subcommand("fan", "Read fan speed");
     fan->add_option("number", *number)->required()->check(CLI::Range(1, 2));
-    fan->callback([number] {
-        const auto readings = read_fan(*number - 1);
-        std::cout << "actual_rpm=" << display_number(readings.actual)
-                  << " target_rpm=" << display_number(readings.target) << '\n';
+    fan->add_flag("--raw", *raw_fan, "Show unfiltered firmware words");
+    fan->callback([number, raw_fan] {
+        const auto readings = read_fan(*number - 1, *raw_fan);
+        std::cout << (*raw_fan ? "actual_raw=" : "actual_rpm=") << display_number(readings.actual)
+                  << (*raw_fan ? " target_raw=" : " target_rpm=") << display_number(readings.target) << '\n';
     });
     sensors->add_subcommand("charger", "Read power source, USB-C PD contract and firmware charger warning")->callback([] {
         const auto status = read_charger_status();

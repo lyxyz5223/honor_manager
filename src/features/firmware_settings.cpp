@@ -146,28 +146,29 @@ bool supports_hunter_experiment()
     return is_dra_c233_bios_114();
 }
 
-void write_hunter_experiment(bool enable, bool adapter_confirmed)
+void write_hunter_experiment(HunterTarget mode, bool adapter_confirmed, bool from_smart)
 {
-    if (enable) require_adapter_confirmation(adapter_confirmed);
+    const bool entering = mode == HunterTarget::hunter;
+    if (entering) require_adapter_confirmation(adapter_confirmed);
     require_hunter_model();
 
     HonorWmiSession session;
     const auto command = commands(FirmwareSetting::performance);
-    const auto current = read_value(session, command.read);
-    constexpr std::uint8_t performance = 1;
-    constexpr std::uint8_t hunter = 3;
-    const auto target = enable ? hunter : performance;
-    if (current == target) return;
-    if (current != (enable ? performance : hunter)) {
-        throw HardwareError(ExitCode::usage, enable ?
-            "Start in ordinary performance mode before entering HUNTER" :
+    const auto current = static_cast<HunterTarget>(read_value(session, command.read));
+    if (current == mode) return;
+    const bool valid_source = entering ? current == HunterTarget::performance ||
+                                         (from_smart && current == HunterTarget::smart) :
+                                         current == HunterTarget::hunter;
+    if (!valid_source) {
+        throw HardwareError(ExitCode::usage, entering ?
+            "Start in high performance mode, or use --from-smart to enter HUNTER directly from smart mode" :
             "Start in HUNTER mode before applying the experimental exit");
     }
     require_hunter_power();
 
-    // Captured twice entering HUNTER and once exiting: 04 0f 03 / 04 0f 01.
+    const auto target = static_cast<std::uint8_t>(mode);
     session.write(with_value(command.write, target));
-    std::uint8_t observed = current;
+    auto observed = static_cast<std::uint8_t>(current);
     try {
         for (const auto delay : {100, 250, 500}) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay));
@@ -231,6 +232,16 @@ void write_hunter_fan_preset(unsigned level, bool adapter_confirmed, bool origin
     }
     if (reply.size() < 2 || reply[1] != preset) {
         throw HardwareError(ExitCode::write_unconfirmed, "Firmware response did not acknowledge the requested fan preset");
+    }
+    std::uint8_t observed;
+    try {
+        observed = read_value(session, 0x0D07);
+    } catch (const HardwareError& error) {
+        throw HardwareError(ExitCode::write_unconfirmed,
+                            std::string("Fan preset was acknowledged but readback failed: ") + error.what());
+    }
+    if (observed != preset) {
+        throw HardwareError(ExitCode::write_unconfirmed, "Fan preset readback differs from the requested level");
     }
 }
 

@@ -172,6 +172,10 @@ Arguments unpack(std::string_view message)
     return fields;
 }
 
+struct ServerNotRunning : std::runtime_error {
+    ServerNotRunning() : std::runtime_error("Server is not running. Run honormanager server start or use --direct.") {}
+};
+
 Handle connect(const std::wstring& name)
 {
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -186,10 +190,13 @@ Handle connect(const std::wstring& name)
         }
         const auto error = GetLastError();
         if (error == ERROR_FILE_NOT_FOUND) {
-            throw std::runtime_error("Server is not running. Run honormanager server start or use --direct.");
+            throw ServerNotRunning{};
         }
-        if (error != ERROR_PIPE_BUSY || !WaitNamedPipeW(name.c_str(), io_timeout)) {
-            fail("Connect to server", error);
+        if (error != ERROR_PIPE_BUSY) fail("Connect to server", error);
+        if (!WaitNamedPipeW(name.c_str(), io_timeout)) {
+            const auto wait_error = GetLastError();
+            if (wait_error == ERROR_FILE_NOT_FOUND) throw ServerNotRunning{};
+            fail("Connect to server", wait_error);
         }
     }
     throw std::runtime_error("Server is busy");
@@ -217,6 +224,15 @@ Reply request(const Arguments& arguments)
     Fields data;
     for (std::size_t i = 3; i < reply.size(); i += 2) data.emplace_back(reply[i], reply[i + 1]);
     return {code, reply[1], reply[2], std::move(data)};
+}
+
+Reply stop_if_running()
+{
+    try {
+        return request({"server", "stop"});
+    } catch (const ServerNotRunning&) {
+        return {0, "server=not_running\n", {}};
+    }
 }
 
 void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)

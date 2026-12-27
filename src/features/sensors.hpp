@@ -29,7 +29,7 @@ struct ChargerStatus {
 };
 
 Temperatures read_temperatures();
-FanSpeeds read_fan(unsigned index);
+FanSpeeds read_fan(unsigned index, bool raw = false);
 PowerStatus read_power();
 ChargerStatus read_charger_status();
 unsigned read_charger_adapter_raw();
