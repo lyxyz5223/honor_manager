@@ -97,7 +97,7 @@ honormanager performance get
 honormanager performance experiment performance
 ```
 
-切换只发送一次目标档位命令，按固件回读判断结果，回读不符时返回退出码 6。已在该配置上通过 CLI 实测高性能和 HUNTER 之间的切换。GUI 的「性能与开盖」页进入 HUNTER 时会提示核对适配器。从智能模式发起时，后台直接向固件发送 HUNTER 命令。CLI 可使用 `performance experiment hunter --from-smart --confirm-oem-adapter` 执行同一流程，智能模式的直接切换尚待实机验证。
+切换只发送一次目标档位命令，按固件回读判断结果，回读不符时返回退出码 6。已在该配置上通过 CLI 实测高性能和 HUNTER 之间的切换。GUI 的「性能与开盖」页进入 HUNTER 时会提示核对适配器。从智能模式发起时，后台直接向固件发送 HUNTER 命令。CLI 可使用 `performance experiment hunter --from-smart --confirm-oem-adapter` 执行同一流程。
 
 退出 HUNTER 时，在 GUI 选择智能或高性能，后台直接发送目标档位命令。CLI 使用 `performance experiment smart` 或 `performance experiment performance`。
 
