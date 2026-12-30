@@ -23,7 +23,7 @@ struct Reply {
 using Arguments = std::vector<std::string>;
 using Dispatch = std::function<Reply(const Arguments&)>;
 
-Reply request(const Arguments& arguments);
+Reply request(const Arguments& arguments, unsigned reply_timeout_ms = 180'000);
 Reply stop_if_running();
 void serve(const Dispatch& dispatch, const std::function<void()>& on_stop);
 Reply start();

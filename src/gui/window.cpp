@@ -17,6 +17,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -28,6 +29,7 @@ using honor::ipc::Reply;
 constexpr UINT completed = WM_APP + 1;
 constexpr UINT tray_event = WM_APP + 2;
 constexpr UINT show_settings = WM_APP + 3;
+constexpr UINT tray_status_ready = WM_APP + 4;
 constexpr UINT tray_icon_id = 1;
 constexpr wchar_t window_class[] = L"HonorManagerSettings";
 constexpr wchar_t window_title[] = L"荣耀硬件设置";
@@ -201,6 +203,7 @@ struct Mailbox {
     std::mutex mutex;
     HWND window = nullptr;
     std::optional<Result> result;
+    std::optional<Reply> tray_status;
 };
 
 class Window {
@@ -469,7 +472,14 @@ public:
         case tray_event:
             if (HIWORD(lparam) == tray_icon_id) {
                 switch (LOWORD(lparam)) {
-                case WM_CONTEXTMENU: show_tray_menu(GET_X_LPARAM(wparam), GET_Y_LPARAM(wparam)); break;
+                case WM_CONTEXTMENU:
+                    if (!tray_menu_open_ && !busy_) {
+                        pending_tray_menu_ = POINT{GET_X_LPARAM(wparam), GET_Y_LPARAM(wparam)};
+                        refresh_tray_status(true);
+                    }
+                    break;
+                case WM_MOUSEMOVE:
+                case NIN_POPUPOPEN: refresh_tray_status(); break;
                 case WM_LBUTTONUP:
                 case NIN_SELECT:
                 case NIN_KEYSELECT:
@@ -510,6 +520,7 @@ public:
             }
             return 0;
         case completed: receive(); return 0;
+        case tray_status_ready: receive_tray_status(); return 0;
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN: {
             const auto dc = reinterpret_cast<HDC>(wparam);
@@ -548,6 +559,13 @@ private:
     bool high_contrast_ = false;
     UINT taskbar_created_ = 0;
     bool tray_added_ = false;
+    bool tray_menu_open_ = false;
+    bool tray_refreshing_ = false;
+    bool tray_reading_menu_ = false;
+    bool refresh_tray_again_ = false;
+    ULONGLONG last_tray_request_ = 0;
+    std::optional<POINT> pending_tray_menu_;
+    Fields tray_fields_;
     unsigned tray_retries_ = 0;
     UINT dpi_ = 96;
     int page_ = 0;
@@ -587,6 +605,104 @@ private:
         return data;
     }
 
+    std::wstring tray_tip() const
+    {
+        std::wstring tip = window_title;
+        if (tray_fields_.empty()) return tip + L"\n状态未读取";
+        const auto privilege = field(tray_fields_, "privilege");
+        tip += privilege == "administrator" ? L"\n后台：管理员" : L"\n后台：已连接";
+        const auto mode = field(tray_fields_, "performance");
+        tip += L"\n性能：";
+        const auto selected = std::find_if(std::begin(performance_modes), std::end(performance_modes),
+                                           [&](const auto& entry) { return entry.value == mode; });
+        tip += selected == std::end(performance_modes) ? L"未知" : selected->label;
+        if (mode == "hunter") {
+            const auto fan = field(tray_fields_, "fan_preset");
+            tip += fan.empty() ? L" · 风扇档位未知" : L" · 风扇 " + wide(fan) + L" 档";
+        }
+        const auto percent = field(tray_fields_, "percent");
+        if (!percent.empty()) tip += L"\n电量：" + wide(percent) + L"%";
+        const auto source = field(tray_fields_, "source");
+        if (source == "ac") tip += L" · 已接电源";
+        else if (source == "battery") tip += L" · 电池供电";
+        const auto brightness = field(tray_fields_, "brightness");
+        const auto mic = field(tray_fields_, "mic");
+        if (!brightness.empty()) tip += L"\n亮度：" + wide(brightness) + (brightness.ends_with('%') ? L"" : L"%");
+        if (mic == "muted" || mic == "unmuted") {
+            tip += brightness.empty() ? L"\n" : L" · ";
+            tip += mic == "muted" ? L"麦克风静音" : L"麦克风未静音";
+        }
+        return tip;
+    }
+
+    void update_tray_tip()
+    {
+        if (!tray_added_) return;
+        auto data = tray_data();
+        data.uFlags = NIF_TIP | NIF_SHOWTIP;
+        lstrcpynW(data.szTip, tray_tip().c_str(), static_cast<int>(std::size(data.szTip)));
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+
+    void refresh_tray_status(bool immediate = false)
+    {
+        if (busy_ || tray_menu_open_) return;
+        if (tray_refreshing_) {
+            if (immediate && !pending_tray_menu_) refresh_tray_again_ = true;
+            return;
+        }
+        const auto now = GetTickCount64();
+        if (!immediate && last_tray_request_ && now - last_tray_request_ < 3000) return;
+        last_tray_request_ = now;
+        tray_refreshing_ = true;
+        tray_reading_menu_ = pending_tray_menu_.has_value();
+        const auto box = mailbox_;
+        try {
+            std::thread([box, menu = tray_reading_menu_] {
+                Reply status;
+                try {
+                    status = honor::ipc::request({"gui", menu ? "tray-menu" : "tray"}, menu ? 2300 : 1200);
+                } catch (const std::exception&) {
+                    status.code = 1;
+                }
+                std::lock_guard lock(box->mutex);
+                if (box->window) {
+                    box->tray_status = std::move(status);
+                    PostMessageW(box->window, tray_status_ready, 0, 0);
+                }
+            }).detach();
+        } catch (const std::exception&) {
+            receive_tray_status();
+        }
+    }
+
+    void receive_tray_status()
+    {
+        std::optional<Reply> status;
+        {
+            std::lock_guard lock(mailbox_->mutex);
+            status.swap(mailbox_->tray_status);
+        }
+        tray_refreshing_ = false;
+        if (!busy_) {
+            tray_fields_ = status && status->code == 0 ? std::move(status->fields) : Fields{};
+            if (!tray_fields_.empty() && !connected_) {
+                connected_ = true;
+                administrator_ = field(tray_fields_, "privilege") == "administrator";
+                set(connection, administrator_ ? L"●  后台已连接 · 管理员权限" : L"●  后台已连接 · 普通权限");
+                enable_controls();
+            }
+            update_tray_tip();
+        }
+        if (pending_tray_menu_ && !tray_reading_menu_ && !busy_) {
+            refresh_tray_status(true);
+            return;
+        }
+        const auto point = std::exchange(pending_tray_menu_, std::nullopt);
+        if (point && !busy_) show_tray_menu(point->x, point->y);
+        if (std::exchange(refresh_tray_again_, false)) refresh_tray_status(true);
+    }
+
     bool add_tray_icon()
     {
         auto data = tray_data();
@@ -594,7 +710,7 @@ private:
         data.uCallbackMessage = tray_event;
         data.hIcon = reinterpret_cast<HICON>(GetClassLongPtrW(window_, GCLP_HICONSM));
         if (!data.hIcon) return false;
-        lstrcpynW(data.szTip, window_title, static_cast<int>(std::size(data.szTip)));
+        lstrcpynW(data.szTip, tray_tip().c_str(), static_cast<int>(std::size(data.szTip)));
         if (!Shell_NotifyIconW(NIM_ADD, &data)) return false;
         data.uVersion = NOTIFYICON_VERSION_4;
         tray_added_ = Shell_NotifyIconW(NIM_SETVERSION, &data);
@@ -644,60 +760,89 @@ private:
             if (parent) AppendMenuW(parent, MF_STRING | enabled(!busy_),
                                     tray_page_first + static_cast<UINT>(page), label);
         };
-        const auto add_action = [&](HMENU parent, const wchar_t* label, Arguments request) {
-            if (parent && AppendMenuW(parent, MF_STRING | enabled(shortcuts),
+        const auto add_action = [&](HMENU parent, const wchar_t* label, Arguments request, bool checked = false) {
+            if (parent && AppendMenuW(parent, MF_STRING | enabled(shortcuts) | (checked ? MF_CHECKED : 0),
                                       tray_action_first + actions.size(), label)) {
                 actions.push_back(std::move(request));
             }
         };
         const auto choices = [&](HMENU parent, const wchar_t* label, std::span<const Combination> items,
-                                 const Arguments& prefix) {
+                                 const Arguments& prefix, std::string_view current = {}) {
             const auto popup = group(parent, label, shortcuts);
             if (!popup) return;
             for (const auto& item : items) {
                 auto request = prefix;
                 request.push_back(item.value);
-                add_action(popup, item.label, std::move(request));
+                add_action(popup, item.label, std::move(request), current == item.value);
             }
         };
         AppendMenuW(menu, MF_STRING, tray_open, L"打开设置");
         SetMenuDefaultItem(menu, tray_open, FALSE);
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         const auto battery_menu = group(menu, page_names[battery_page]);
-        choices(battery_menu, L"电池保护预设", charge_presets, {"battery", "preset"});
-        add_action(battery_menu, L"关闭充电限制", {"battery", "disable"});
-        page_link(battery_menu, battery_page, L"自定义充电区间与供电状态…");
+        const auto charge_start = field(tray_fields_, "start");
+        const auto charge_stop = field(tray_fields_, "stop");
+        const auto charge_preset = charge_start == "40" && charge_stop == "70" ? "home" :
+                                   charge_start == "70" && charge_stop == "90" ? "office" :
+                                   charge_start == "95" && charge_stop == "100" ? "travel" : "";
+        choices(battery_menu, L"电池保护预设", charge_presets, {"battery", "preset"}, charge_preset);
+        add_action(battery_menu, L"关闭充电限制", {"battery", "disable"}, charge_start == "0" && charge_stop == "100");
+        const auto charge_link = charge_start.empty() || charge_stop.empty() ?
+            std::wstring(L"自定义充电区间与供电状态…") :
+            L"充电区间（" + wide(charge_start) + L"–" + wide(charge_stop) + L"%）…";
+        page_link(battery_menu, battery_page, charge_link.c_str());
 
         const auto performance_menu = group(menu, page_names[performance_page]);
+        const auto current_mode = busy_ ? std::string{} : field(tray_fields_, "performance");
         if (const auto modes = group(performance_menu, L"性能模式", shortcuts)) {
             for (UINT i = 0; i < std::size(performance_modes); ++i) {
-                AppendMenuW(modes, MF_STRING, tray_performance_first + i, performance_modes[i].label);
+                const auto flags = MF_STRING | (current_mode == performance_modes[i].value ? MF_CHECKED : 0);
+                AppendMenuW(modes, flags, tray_performance_first + i, performance_modes[i].label);
             }
         }
         if (const auto fans = group(performance_menu, L"HUNTER 风扇档位", shortcuts)) {
+            const auto current_fan = current_mode == "hunter" ? number(field(tray_fields_, "fan_preset")) : std::nullopt;
             for (UINT i = 0; i < 5; ++i) {
                 const auto label = std::to_wstring(i + 1) + L" 档";
-                AppendMenuW(fans, MF_STRING, tray_fan_first + i, label.c_str());
+                const auto flags = MF_STRING | (current_fan == static_cast<int>(i + 1) ? MF_CHECKED : 0);
+                AppendMenuW(fans, flags, tray_fan_first + i, label.c_str());
             }
         }
-        choices(performance_menu, L"开盖开机", switches, {"lid-power", "set"});
+        choices(performance_menu, L"开盖开机", switches, {"lid-power", "set"}, field(tray_fields_, "lid"));
         page_link(performance_menu, performance_page, L"查看性能状态、温度与转速…");
 
         const auto display_menu = group(menu, page_names[display_page]);
-        choices(display_menu, L"内屏亮度", brightness_presets, {"display", "brightness", "set"});
-        choices(display_menu, L"保持亮屏", switches, {"display", "awake"});
-        choices(display_menu, L"护眼模式", eye_modes, {"display", "eye-care"});
-        choices(display_menu, L"色彩模式", color_modes, {"display", "color"});
-        page_link(display_menu, display_page, L"自定义亮度、外屏、刷新率与 ICC…");
+        auto brightness = field(tray_fields_, "brightness");
+        if (brightness.ends_with('%')) brightness.pop_back();
+        const auto brightness_label = brightness.empty() ? std::wstring(L"内屏亮度") :
+            L"内屏亮度（" + wide(brightness) + L"%）";
+        choices(display_menu, brightness_label.c_str(), brightness_presets, {"display", "brightness", "set"}, brightness);
+        choices(display_menu, L"保持亮屏", switches, {"display", "awake"}, field(tray_fields_, "awake"));
+        const auto eye = field(tray_fields_, "eye_care");
+        choices(display_menu, L"护眼模式", eye_modes, {"display", "eye-care"},
+                eye == "off" || field(tray_fields_, "eye_care_matches") == "yes" ? eye : "");
+        const auto color = field(tray_fields_, "color_mode");
+        choices(display_menu, L"色彩模式", color_modes, {"display", "color"},
+                color == "off" || (field(tray_fields_, "color_profile_matches") == "yes" &&
+                                   field(tray_fields_, "color_lut_matches") == "yes") ? color : "");
+        const auto rate = field(tray_fields_, "refresh");
+        const auto display_link = rate.empty() ? std::wstring(L"自定义亮度、外屏、刷新率与 ICC…") :
+            L"自定义亮度、外屏、刷新率（" + wide(rate) + L" Hz）与 ICC…";
+        page_link(display_menu, display_page, display_link.c_str());
 
         const auto keyboard_menu = group(menu, page_names[keyboard_page]);
-        choices(keyboard_menu, L"背光亮度", std::span(backlight_modes).first<3>(), {"backlight", "set"});
-        choices(keyboard_menu, L"背光超时", timeout_presets, {"backlight", "timeout"});
-        choices(keyboard_menu, L"Fn 键模式", fn_modes, {"fn-lock", "set"});
+        const auto light = field(tray_fields_, "backlight");
+        choices(keyboard_menu, light == "auto" ? L"背光亮度（自动）" : L"背光亮度",
+                std::span(backlight_modes).first<3>(), {"backlight", "set"}, light);
+        const auto timeout = field(tray_fields_, "backlight_timeout");
+        const auto timeout_label = timeout.empty() || timeout == "0" ? std::wstring(L"背光超时") :
+            L"背光超时（" + wide(timeout) + L" 秒）";
+        choices(keyboard_menu, timeout_label.c_str(), timeout_presets, {"backlight", "timeout"}, timeout);
+        choices(keyboard_menu, L"Fn 键模式", fn_modes, {"fn-lock", "set"}, field(tray_fields_, "fn"));
         page_link(keyboard_menu, keyboard_page, L"键盘设置与自定义超时…");
 
         const auto touch_menu = group(menu, page_names[touch_page]);
-        choices(touch_menu, L"触摸屏", switches, {"touchscreen", "set"});
+        choices(touch_menu, L"触摸屏", switches, {"touchscreen", "set"}, field(tray_fields_, "screen"));
         choices(touch_menu, L"触控板振动", haptics_modes, {"touchpad", "haptics"});
         choices(touch_menu, L"按压力度", pressure_modes, {"touchpad", "pressure"});
         const auto gesture_menu = group(touch_menu, L"触控板手势", shortcuts);
@@ -707,11 +852,11 @@ private:
         page_link(touch_menu, touch_page, L"触控设置与设备状态…");
 
         const auto audio_menu = group(menu, page_names[audio_page]);
-        choices(audio_menu, L"麦克风静音", mic_modes, {"audio", "mic", "set"});
-        choices(audio_menu, L"麦克风灯自动同步", switches, {"audio", "mic", "sync"});
-        choices(audio_menu, L"麦克风拾音", pickup_modes, {"audio", "pickup", "set"});
-        choices(audio_menu, L"扬声器音效", speaker_modes, {"audio", "speaker", "set"});
-        choices(audio_menu, L"摄像头", switches, {"camera", "set"});
+        choices(audio_menu, L"麦克风静音", mic_modes, {"audio", "mic", "set"}, field(tray_fields_, "mic"));
+        choices(audio_menu, L"麦克风灯自动同步", switches, {"audio", "mic", "sync"}, field(tray_fields_, "mic_sync"));
+        choices(audio_menu, L"麦克风拾音", pickup_modes, {"audio", "pickup", "set"}, field(tray_fields_, "pickup"));
+        choices(audio_menu, L"扬声器音效", speaker_modes, {"audio", "speaker", "set"}, field(tray_fields_, "speaker"));
+        choices(audio_menu, L"摄像头", switches, {"camera", "set"}, field(tray_fields_, "camera"));
         page_link(audio_menu, audio_page, L"打开音频与隐私设置…");
         page_link(menu, startup_page, L"启动设置…");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -729,8 +874,10 @@ private:
             y = cursor.y;
         }
         SetForegroundWindow(window_);
+        tray_menu_open_ = true;
         const auto selected = static_cast<UINT>(TrackPopupMenuEx(
             menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, x, y, window_, nullptr));
+        tray_menu_open_ = false;
         PostMessageW(window_, WM_NULL, 0, 0);
         DestroyMenu(menu);
         if (selected >= tray_action_first && selected - tray_action_first < actions.size()) {
@@ -1163,6 +1310,12 @@ private:
         case startup_page: break;
         }
         enable_controls();
+        if (!connected_) {
+            tray_fields_.clear();
+            update_tray_tip();
+        } else if (tray_fields_.empty() || result->change) {
+            refresh_tray_status(true);
+        }
         if (result->change) {
             if (result->change->code == 0) {
                 switch (result->server_action) {

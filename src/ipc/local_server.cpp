@@ -7,6 +7,7 @@
 #include <shellapi.h>
 
 #include <array>
+#include <algorithm>
 #include <charconv>
 #include <memory>
 #include <stdexcept>
@@ -16,7 +17,6 @@ namespace honor::ipc {
 namespace {
 
 constexpr DWORD capacity = 16 * 1024;
-constexpr DWORD reply_timeout = 180'000;
 constexpr DWORD io_timeout = 3'000;
 constexpr std::string_view protocol = "HM1";
 
@@ -176,7 +176,7 @@ struct ServerNotRunning : std::runtime_error {
     ServerNotRunning() : std::runtime_error("Server is not running. Run honormanager server start or use --direct.") {}
 };
 
-Handle connect(const std::wstring& name)
+Handle connect(const std::wstring& name, DWORD timeout)
 {
     for (int attempt = 0; attempt < 2; ++attempt) {
         const auto raw = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
@@ -193,7 +193,7 @@ Handle connect(const std::wstring& name)
             throw ServerNotRunning{};
         }
         if (error != ERROR_PIPE_BUSY) fail("Connect to server", error);
-        if (!WaitNamedPipeW(name.c_str(), io_timeout)) {
+        if (!WaitNamedPipeW(name.c_str(), timeout)) {
             const auto wait_error = GetLastError();
             if (wait_error == ERROR_FILE_NOT_FOUND) throw ServerNotRunning{};
             fail("Connect to server", wait_error);
@@ -206,14 +206,15 @@ Handle connect(const std::wstring& name)
 
 bool elevated() { return token_elevated(); }
 
-Reply request(const Arguments& arguments)
+Reply request(const Arguments& arguments, unsigned reply_timeout_ms)
 {
     Arguments fields{std::string(protocol)};
     fields.insert(fields.end(), arguments.begin(), arguments.end());
-    auto pipe = connect(endpoint().name);
-    send(pipe.get(), pack(fields), io_timeout);
-    const auto reply = unpack(receive(pipe.get(), reply_timeout));
-    send(pipe.get(), "ack", io_timeout);
+    const auto timeout = std::min<DWORD>(io_timeout, reply_timeout_ms);
+    auto pipe = connect(endpoint().name, timeout);
+    send(pipe.get(), pack(fields), timeout);
+    const auto reply = unpack(receive(pipe.get(), reply_timeout_ms));
+    send(pipe.get(), "ack", timeout);
     int code = 0;
     if (reply.size() < 3 || (reply.size() - 3) % 2) throw std::runtime_error("Invalid server reply");
     const auto& raw = reply[0];

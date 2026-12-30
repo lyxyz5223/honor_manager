@@ -415,14 +415,16 @@ void release_display_overrides()
     if (failure) std::rethrow_exception(failure);
 }
 
-ipc::Fields display_snapshot(unsigned external_index)
+ipc::Fields display_snapshot(unsigned external_index, bool include_choices)
 {
     ipc::Fields fields;
     const auto add = [&](std::string key, std::string value) {
         fields.emplace_back(std::move(key), std::move(value));
     };
     try {
-        for (const auto& name : external_names()) add("external", utf8(name));
+        if (include_choices) {
+            for (const auto& name : external_names()) add("external", utf8(name));
+        }
     } catch (const HardwareError& error) {
         add("external_error", error.what());
     }
@@ -431,7 +433,9 @@ ipc::Fields display_snapshot(unsigned external_index)
             const auto target = panel();
             const auto current = current_mode(target);
             add("refresh", std::to_string(current.dmDisplayFrequency));
-            for (auto value : supported_rates(target, current)) add("rate", std::to_string(value));
+            if (include_choices) {
+                for (auto value : supported_rates(target, current)) add("rate", std::to_string(value));
+            }
         } catch (const HardwareError& error) {
             add("refresh_error", error.what());
         }
@@ -462,7 +466,7 @@ ipc::Fields display_snapshot(unsigned external_index)
                 // A display change can make the last applied gamma unavailable.
             }
         }
-        try {
+        if (include_choices) try {
             WIN32_FIND_DATAW entry{};
             const auto filter = color_directory() + L"\\*";
             const auto files = FindFirstFileW(filter.c_str(), &entry);
