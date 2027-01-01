@@ -110,7 +110,7 @@ ipc::Reply gui_snapshot(const ipc::Arguments& arguments, const ipc::Dispatch& re
             add_reading("percent", power.battery_percent);
             if (power.on_ac) reply.fields.emplace_back("source", *power.on_ac ? "ac" : "battery");
         }
-        if (power.on_ac == true && power.battery_percent.value_or(0) >= 20) {
+        if (performance_power_ready(power.on_ac, power.battery_percent)) {
             reply.fields.emplace_back("fan_power", "ready");
         }
     });

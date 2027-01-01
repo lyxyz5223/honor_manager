@@ -18,7 +18,7 @@ bool bios_property_is(const wchar_t* property, std::wstring_view expected)
                         value.data(), &size) == ERROR_SUCCESS && expected == value.data();
 }
 
-bool bios_version_at_least(unsigned expected_major, unsigned expected_minor)
+bool bios_version_supported()
 {
     constexpr wchar_t path[] = L"HARDWARE\\DESCRIPTION\\System\\BIOS";
     std::array<wchar_t, 128> value{};
@@ -27,12 +27,7 @@ bool bios_version_at_least(unsigned expected_major, unsigned expected_minor)
                      value.data(), &size) != ERROR_SUCCESS) {
         return false;
     }
-    wchar_t* end = nullptr;
-    const auto major = std::wcstoul(value.data(), &end, 10);
-    if (end == value.data() || *end != L'.') return false;
-    const auto minor = std::wcstoul(end + 1, &end, 10);
-    if (end == value.data() || (*end != L'\0' && *end != L'.')) return false;
-    return major > expected_major || (major == expected_major && minor >= expected_minor);
+    return bios_version_at_least(value.data(), 1, 14);
 }
 
 }
@@ -41,7 +36,7 @@ bool is_dra_c233_supported_bios()
 {
     return bios_property_is(L"SystemProductName", L"DRA-XX") &&
            bios_property_is(L"SystemSKU", L"C233") &&
-           bios_version_at_least(1, 14);
+           bios_version_supported();
 }
 
 }

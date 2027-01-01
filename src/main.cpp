@@ -79,7 +79,12 @@ std::string_view command_group(const Arguments& arguments, std::size_t index = 0
     constexpr std::string_view groups[]{"battery", "performance", "backlight", "fn-lock", "lid-power",
         "sensors", "display", "touchpad", "touchscreen", "camera", "audio", "server"};
     const auto group = index < arguments.size() ? std::string_view(arguments[index]) : std::string_view{};
-    return std::find(std::begin(groups), std::end(groups), group) != std::end(groups) ? group : "unknown_command";
+    if (std::find(std::begin(groups), std::end(groups), group) != std::end(groups)) return group;
+    for (const auto& argument : arguments) {
+        if (argument == "-h" || argument == "--help") return "help";
+        if (argument == "--version") return "version";
+    }
+    return "unknown_command";
 }
 
 Reply dispatch(const Arguments& arguments)

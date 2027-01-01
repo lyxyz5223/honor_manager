@@ -221,7 +221,8 @@ void microphone(int wanted)
         try {
             sync_led(actual);
         } catch (const HardwareError& error) {
-            throw HardwareError(ExitCode::write_unconfirmed,
+            throw HardwareError(error.code == ExitCode::access_denied ? ExitCode::access_denied
+                                                                      : ExitCode::write_unconfirmed,
                                 std::string(actual ? "Microphone muted" : "Microphone unmuted") +
                                     "; LED sync failed: " + error.what());
         }

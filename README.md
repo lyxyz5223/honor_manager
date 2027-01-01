@@ -14,7 +14,7 @@
 
 ## 构建
 
-需要 CMake 3.20 或更新版本，以及支持 C++20 的 Windows C++ 工具链。CMake 优先使用本地 CLI11 2.4 或更新版本，首次在线构建可自动获取 CLI11 v2.4.2。
+需要 CMake 3.20 或更新版本，以及支持 C++20 的 Windows C++ 工具链。仅支持 64 位（x64）构建。CMake 优先使用本地 CLI11 2.4 或更新版本，首次在线构建可自动获取 CLI11 v2.4.2。
 
 ```powershell
 cmake -S . -B build
@@ -72,24 +72,24 @@ honormanager server stop
 
 | 功能 | 命令 |
 | --- | --- |
-| 键盘背光 | `backlight get`、`backlight set <off\|low\|high\|auto>`、`backlight timeout <0–300 秒>`、`backlight timeout-get`（DRA-XX / C233 / BIOS 1.14） |
+| 键盘背光 | `backlight get`、`backlight set <off\|low\|high\|auto>`、`backlight timeout <0–300 秒>`、`backlight timeout-get`（DRA-XX / C233 / BIOS 1.14 及更新版本） |
 | 开盖开机 | `lid-power get`、`lid-power set <off\|on>` |
 | Fn Lock | `fn-lock get`、`fn-lock set <multimedia\|function-keys>` |
 | 固件性能模式 | `performance get`、`performance set <smart\|performance>` |
 | 温度和风扇 | `sensors temperature`、`sensors fan <1\|2>` |
 | 供电 | `sensors power`、`sensors charger` |
 
-`sensors charger` 同时显示 Windows 供电来源、识别到的接口类型和 USB‑C PD 协商功率。固件报告合约时显示 `adapter=usb-c-pd`。对已采集的 `DRA-XX / C233 / BIOS 1.14`，只有接电、两路 USB‑C 均无合约且圆口查询命中时才显示 `adapter=barrel`。圆口适配器额定瓦数以及原装状态仍无已确认的读取方式。缺少 WMI 权限时，供电来源仍可查询，PD 状态会显示 `access_denied`。PD 协商瓦数不代表适配器实时输出或电池充电功率。
+`sensors charger` 同时显示 Windows 供电来源、识别到的接口类型和 USB‑C PD 协商功率。固件报告合约时显示 `adapter=usb-c-pd`。对已采集的 `DRA-XX / C233 / BIOS 1.14 及更新版本`，只有接电、两路 USB‑C 均无合约且圆口查询命中时才显示 `adapter=barrel`。圆口适配器额定瓦数以及原装状态仍无已确认的读取方式。缺少 WMI 权限时，供电来源仍可查询，PD 状态会显示 `access_denied`。PD 协商瓦数不代表适配器实时输出或电池充电功率。
 
 后台监听荣耀固件的充电器事件。通过后台运行 `sensors charger` 可以读取 `warning` 和 `warning_monitor`，GUI 电池页也会在打开或刷新时显示告警。事件 0x296 记为 `weak_or_nonstandard`，表示固件报告功率不足或非标配。断电时清除本次连接的告警。 `none_observed` 只表示监听期间没有收到告警。用 `--direct` 查询时，事件监听状态为 `inactive`。
 
-在 DRA-XX / C233 / BIOS 1.14 上，可用 `sensors charger-diagnostics` 采集固件的 `adapter_raw` 原始值，用于对照不同适配器。该字段的含义仍待验证。
+在 DRA-XX / C233 / BIOS 1.14 及更新版本上，可用 `sensors charger-diagnostics` 采集固件的 `adapter_raw` 原始值，用于对照不同适配器。该字段的含义仍待验证。
 
-开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在支持的机型上可切换到 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时设置成功表示固件已应答；在 DRA-XX / C233 / BIOS 1.14 上可用 `backlight timeout-get` 读取，其他机型暂不支持回读。传感器返回 `unknown` 表示当前没有可用读数。
+开启高性能模式要求接通电源，且已知的电池电量至少为 20%。GUI 在支持的机型上可切换到 HUNTER，其他机型仍可查询固件报告的档位。支持读回的设置会核对固件返回的当前值。背光超时设置成功表示固件已应答；在 DRA-XX / C233 / BIOS 1.14 及更新版本上可用 `backlight timeout-get` 读取，其他机型暂不支持回读。传感器返回 `unknown` 表示当前没有可用读数。
 
 ### HUNTER 模式
 
-HUNTER 模式目前仅在 `DRA-XX / C233 / BIOS 1.14` 上验证。要求接通交流电且电量读数至少 20%。进入前先切到普通高性能，并核对已接荣耀原装 200 W 适配器或荣耀 135 W PD 适配器。通过选项确认所用适配器，程序同时检查 Windows 的供电状态。两次调用可以在管理员后台执行，也可在管理员终端加上全局 `--direct` 执行。
+HUNTER 模式目前仅在 `DRA-XX / C233 / BIOS 1.14 及更新版本` 上开放（已在 BIOS 1.14 和 1.15 上验证）。要求接通交流电且电量读数至少 20%。进入前先切到普通高性能，并核对已接荣耀原装 200 W 适配器或荣耀 135 W PD 适配器。通过选项确认所用适配器，程序同时检查 Windows 的供电状态。两次调用可以在管理员后台执行，也可在管理员终端加上全局 `--direct` 执行。
 
 ```text
 honormanager performance experiment hunter --confirm-oem-adapter
@@ -109,7 +109,7 @@ honormanager performance fan set 1 --confirm-oem-adapter
 honormanager performance fan set 5 --confirm-original-200w
 ```
 
-设置只开放在匹配机型的 HUNTER 状态，支持已观察到的 1–5 档。1–3 档要求确认使用受支持的适配器，4–5 档要求用 `--confirm-original-200w` 单独确认连接了原装荣耀 200 W 适配器。该选项是操作者确认，程序不检测适配器型号。输出中的 `firmware_acknowledged=true` 表示固件在设置应答中回显了请求的档位，`verified_preset` 表示独立读回已确认该档位。`get` 在 DRA-XX / C233 / BIOS 1.14 的 HUNTER 状态使用 `07 0D` 独立读取当前档位，同时读取两个风扇的实际与目标 RPM。机型、性能模式或返回值不匹配时，当前档位显示 `preset=unknown`。实际转速可能晚于档位变化。管理员 PowerShell 中可用 `tools/Observe-FanRpm.ps1` 短时记录变档前后的档位、转速和原始数据。
+设置只开放在匹配机型的 HUNTER 状态，支持已观察到的 1–5 档。1–3 档要求确认使用受支持的适配器，4–5 档要求用 `--confirm-original-200w` 单独确认连接了原装荣耀 200 W 适配器。该选项是操作者确认，程序不检测适配器型号。输出中的 `firmware_acknowledged=true` 表示固件在设置应答中回显了请求的档位，`verified_preset` 表示独立读回已确认该档位。`get` 在匹配机型的 HUNTER 状态使用 `07 0D` 独立读取当前档位，同时读取两个风扇的实际与目标 RPM。机型、性能模式或返回值不匹配时，当前档位显示 `preset=unknown`。实际转速可能晚于档位变化。管理员 PowerShell 中可用 `tools/Observe-FanRpm.ps1` 短时记录变档前后的档位、转速和原始数据。
 
 要对照五档读回，可在接入原装 200 W 适配器、电脑管家开放五档时，用已安装 Frida 的管理员 Python 运行 `tools/Observe-HunterWmi.py --fan-readback`。脚本把手动选择和重新打开「性能管理」分别标记，记录电脑管家显示的档位和 CLI 实测结果，并提示恢复原档位。日志保存在项目的 `build-observations` 下。要只观察写入流程，可运行 `--fan`，并在确实开放五档时加上 `--five-levels`。
 

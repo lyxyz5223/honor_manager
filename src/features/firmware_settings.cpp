@@ -52,9 +52,9 @@ void check_performance_change(HonorWmiSession& session, std::uint8_t target)
     if (target == 0) return;
 
     const auto status = read_power();
-    if (status.on_ac != true || (status.battery_percent && *status.battery_percent < 20)) {
+    if (!performance_power_ready(status.on_ac, status.battery_percent)) {
         throw HardwareError(ExitCode::failure,
-                            "Performance mode requires AC power and at least 20% battery charge");
+                            "Performance mode requires AC power and a known battery charge of at least 20%");
     }
 }
 
@@ -68,7 +68,7 @@ void require_hunter_model()
 void require_hunter_power()
 {
     const auto power = read_power();
-    if (power.on_ac != true || !power.battery_percent || *power.battery_percent < 20) {
+    if (!performance_power_ready(power.on_ac, power.battery_percent)) {
         throw HardwareError(ExitCode::failure, "HUNTER controls require AC power and a known charge of at least 20%");
     }
 }

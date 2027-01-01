@@ -210,11 +210,17 @@ Reply request(const Arguments& arguments, unsigned reply_timeout_ms)
 {
     Arguments fields{std::string(protocol)};
     fields.insert(fields.end(), arguments.begin(), arguments.end());
-    const auto timeout = std::min<DWORD>(io_timeout, reply_timeout_ms);
-    auto pipe = connect(endpoint().name, timeout);
-    send(pipe.get(), pack(fields), timeout);
-    const auto reply = unpack(receive(pipe.get(), reply_timeout_ms));
-    send(pipe.get(), "ack", timeout);
+    const auto started = GetTickCount64();
+    const auto remaining = [&]() -> DWORD {
+        const auto elapsed = GetTickCount64() - started;
+        return elapsed >= reply_timeout_ms ? 1u : static_cast<DWORD>(reply_timeout_ms - elapsed);
+    };
+    // A busy server holds the only pipe instance while a command runs, so the
+    // connection wait shares the caller's reply timeout instead of a fixed 3 s.
+    auto pipe = connect(endpoint().name, remaining());
+    send(pipe.get(), pack(fields), std::min<DWORD>(io_timeout, remaining()));
+    const auto reply = unpack(receive(pipe.get(), remaining()));
+    send(pipe.get(), "ack", std::min<DWORD>(io_timeout, remaining()));
     int code = 0;
     if (reply.size() < 3 || (reply.size() - 3) % 2) throw std::runtime_error("Invalid server reply");
     const auto& raw = reply[0];
@@ -280,8 +286,17 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
                     reply = {0, elevated() ? "administrator" : "standard", {}};
                 } else if (args == Arguments{"server", "stop"}) {
                     stop = true;
-                    on_stop();
-                    reply = {0, "server=stopped\n", {}};
+                    std::string warning;
+                    try {
+                        on_stop();
+                    } catch (const std::exception& error) {
+                        log::write(log::Channel::server, "cleanup_failed", error.what(), 1);
+                        warning = std::string("Cleanup failed: ") + error.what() + '\n';
+                    } catch (...) {
+                        log::write(log::Channel::server, "cleanup_failed", "unknown error", 1);
+                        warning = "Cleanup failed: unknown error\n";
+                    }
+                    reply = {0, "server=stopped\n", std::move(warning)};
                 } else {
                     reply = dispatch(args);
                 }
@@ -309,7 +324,7 @@ static Reply start_process(bool sibling)
 {
     try {
         return request({"server", "status"});
-    } catch (const std::runtime_error&) {
+    } catch (const ServerNotRunning&) {
         // The first pipe instance flag arbitrates concurrent starts.
     }
     const auto executable = executable_path(sibling);
@@ -326,8 +341,8 @@ static Reply start_process(bool sibling)
     for (int attempt = 0; attempt < 30; ++attempt) {
         if (WaitForSingleObject(child.get(), 100) == WAIT_OBJECT_0) break;
         try {
-            return request({"server", "status"});
-        } catch (const std::runtime_error&) {
+            return request({"server", "status"}, 500);
+        } catch (const std::exception&) {
             // The process may still be creating the pipe.
         }
     }
