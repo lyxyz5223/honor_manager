@@ -1,11 +1,13 @@
 #include "gui/startup_task.hpp"
 #include "ipc/local_server.hpp"
 
+#include <aclapi.h>
 #include <shellapi.h>
 #include <sddl.h>
 #include <taskschd.h>
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -58,6 +60,36 @@ std::wstring sibling_backend(const std::wstring& gui)
     const auto attributes = GetFileAttributesW(backend.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
     return backend;
+}
+
+bool directory_writable_by_user(const std::wstring& directory)
+{
+    PACL dacl = nullptr;
+    PSECURITY_DESCRIPTOR raw_descriptor = nullptr;
+    if (GetNamedSecurityInfoW(directory.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, &dacl, nullptr, &raw_descriptor) != ERROR_SUCCESS) {
+        return true;
+    }
+    const std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw_descriptor, &LocalFree);
+    if (!dacl) return true;
+    const std::set<std::wstring> principals{account_sid(), L"S-1-5-11", L"S-1-5-32-545", L"S-1-1-0"};
+    ACL_SIZE_INFORMATION size{};
+    if (!GetAclInformation(dacl, &size, sizeof(size), AclSizeInformation)) return true;
+    constexpr DWORD write_access = FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE | WRITE_DAC |
+                                   GENERIC_WRITE | GENERIC_ALL;
+    for (DWORD index = 0; index < size.AceCount; ++index) {
+        void* raw_ace = nullptr;
+        if (!GetAce(dacl, index, &raw_ace)) continue;
+        const auto* header = static_cast<const ACE_HEADER*>(raw_ace);
+        if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(raw_ace);
+        LPWSTR raw_sid = nullptr;
+        if (!ConvertSidToStringSidW(const_cast<PSID>(reinterpret_cast<const void*>(&ace->SidStart)), &raw_sid)) continue;
+        const std::wstring sid(raw_sid);
+        LocalFree(raw_sid);
+        if (principals.count(sid) && (ace->Mask & write_access)) return true;
+    }
+    return false;
 }
 
 struct Bstr {
@@ -188,6 +220,8 @@ int run_task_helper(bool enabled, std::wstring_view expected_sid)
     if (!enabled) return task(Operation::remove, sid);
     const auto backend = sibling_backend(module_path());
     if (backend.empty()) return HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT);
+    const auto directory = backend.substr(0, backend.find_last_of(L'\\'));
+    if (directory_writable_by_user(directory)) return HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
     return task(Operation::add, sid, backend);
 }
 

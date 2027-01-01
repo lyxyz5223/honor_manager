@@ -336,9 +336,15 @@ void watch_mute(std::stop_token stop, std::promise<void> ready)
                 // Reattempt on the next endpoint or volume event.
                 log::write(log::Channel::server, "microphone_led_sync_failed", error.what(),
                            static_cast<long>(error.code));
+            } catch (const std::exception& error) {
+                log::write(log::Channel::server, "microphone_led_sync_failed", error.what(), 1);
             }
         }
+    } catch (const std::exception& error) {
+        log::write(log::Channel::server, "microphone_led_sync_failed", error.what(), 1);
+        try { ready.set_exception(std::current_exception()); } catch (const std::future_error&) {}
     } catch (...) {
+        log::write(log::Channel::server, "microphone_led_sync_failed", "unknown error", 1);
         try { ready.set_exception(std::current_exception()); } catch (const std::future_error&) {}
     }
     sync_active = false;

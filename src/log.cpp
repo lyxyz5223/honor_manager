@@ -20,19 +20,33 @@ struct Free {
     void operator()(wchar_t* text) const { CoTaskMemFree(text); }
 };
 
+bool is_reparse_point(const std::filesystem::path& path)
+{
+    const auto attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 void append(Channel channel, const std::string& line)
 {
     PWSTR directory = nullptr;
     const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &directory);
     const std::unique_ptr<wchar_t, Free> root(directory);
     if (FAILED(result) || !root) return;
-    const auto logs = std::filesystem::path(root.get()) / L"HonorManager" / L"logs";
-    std::filesystem::create_directories(logs);
+    const auto base = std::filesystem::path(root.get()) / L"HonorManager";
+    const auto logs = base / L"logs";
+    // Elevated processes must not follow user-created junctions or symlinks here.
+    if (is_reparse_point(base) || is_reparse_point(logs)) return;
+    std::error_code error;
+    std::filesystem::create_directories(logs, error);
+    if (is_reparse_point(base) || is_reparse_point(logs)) return;
     const auto name = channel == Channel::server ? L"server" : channel == Channel::gui ? L"gui" : L"cli";
     const auto path = logs / (std::wstring(name) + L".log");
     const auto lock_path = logs / (std::wstring(name) + L".lock");
+    const auto previous = logs / (std::wstring(name) + L".previous.log");
+    if (is_reparse_point(path) || is_reparse_point(lock_path) || is_reparse_point(previous)) return;
     const Handle lock(CreateFileW(lock_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  nullptr, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     OVERLAPPED region{};
     if (lock.get() == INVALID_HANDLE_VALUE ||
         !LockFileEx(lock.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &region)) return;
@@ -41,11 +55,12 @@ void append(Channel channel, const std::string& line)
     constexpr DWORD limit = 1024 * 1024;
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attributes) &&
         (attributes.nFileSizeHigh || attributes.nFileSizeLow + line.size() > limit)) {
-        const auto previous = logs / (std::wstring(name) + L".previous.log");
-        if (!MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+        if (is_reparse_point(path) || is_reparse_point(previous) ||
+            !MoveFileExW(path.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
     }
     const Handle file(CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  nullptr, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (file.get() == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
     WriteFile(file.get(), line.data(), static_cast<DWORD>(line.size()), &written, nullptr);

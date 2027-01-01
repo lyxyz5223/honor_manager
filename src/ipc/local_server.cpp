@@ -38,6 +38,7 @@ struct LocalDeleter {
 struct Endpoint {
     std::wstring name;
     std::wstring sid;
+    DWORD session = 0;
 };
 
 Endpoint endpoint()
@@ -59,7 +60,32 @@ Endpoint endpoint()
     DWORD session = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) fail("Read session ID");
     return {L"\\\\.\\pipe\\honormanager-v1-" + std::wstring(sid.get()) + L"-" +
-                std::to_wstring(session), sid.get()};
+                std::to_wstring(session), sid.get(), session};
+}
+
+bool client_matches(HANDLE pipe, const Endpoint& local)
+{
+    ULONG pid = 0;
+    if (!GetNamedPipeClientProcessId(pipe, &pid) || pid == 0) return false;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!process.get()) return false;
+    HANDLE raw_token = nullptr;
+    if (!OpenProcessToken(process.get(), TOKEN_QUERY, &raw_token)) return false;
+    Handle token(raw_token);
+    DWORD size = 0;
+    GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
+    if (size == 0) return false;
+    std::vector<unsigned char> buffer(size);
+    if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size)) return false;
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+    wchar_t* raw_sid = nullptr;
+    if (!ConvertSidToStringSidW(user->User.Sid, &raw_sid)) return false;
+    std::unique_ptr<wchar_t, LocalDeleter> sid(raw_sid);
+    if (local.sid != sid.get()) return false;
+    DWORD session = 0;
+    DWORD session_size = sizeof(session);
+    if (!GetTokenInformation(token.get(), TokenSessionId, &session, sizeof(session), &session_size)) return false;
+    return session == local.session;
 }
 
 std::wstring executable_path(bool sibling)
@@ -277,6 +303,12 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
         }
 
         try {
+            if (!client_matches(pipe.get(), local)) {
+                log::write(log::Channel::server, "client_rejected", "account or session mismatch",
+                           ERROR_ACCESS_DENIED);
+                DisconnectNamedPipe(pipe.get());
+                continue;
+            }
             Reply reply;
             try {
                 const auto args = unpack(receive(pipe.get(), io_timeout));
@@ -309,7 +341,14 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
                 fields.push_back(key);
                 fields.push_back(value);
             }
-            send(pipe.get(), pack(fields), io_timeout);
+            auto message = pack(fields);
+            if (message.size() > capacity) {
+                log::write(log::Channel::server, "reply_too_large", {}, 1);
+                fields = {std::string(protocol), "1", {},
+                          "Server reply exceeds the pipe protocol limit\n"};
+                message = pack(fields);
+            }
+            send(pipe.get(), message, io_timeout);
             // Wait for the caller to consume the reply before disconnecting the pipe.
             receive(pipe.get(), io_timeout);
         } catch (const std::exception& error) {
