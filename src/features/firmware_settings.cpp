@@ -248,7 +248,7 @@ void write_hunter_fan_preset(unsigned level, bool adapter_confirmed, bool origin
 unsigned read_backlight_timeout()
 {
     if (!is_dra_c233_supported_bios()) {
-        throw HardwareError(ExitCode::unsupported, "Backlight timeout readback is verified only for DRA-XX, SKU C233, BIOS 1.14 or newer");
+        throw HardwareError(ExitCode::unsupported, "Backlight timeout readback requires DRA-XX, SKU C233, BIOS 1.14 or newer");
     }
     HonorWmiSession session;
     // WmiTable maps 06 12 to GKBT, which returns KBTL and KBTH after the status byte.

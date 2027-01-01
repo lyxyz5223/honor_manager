@@ -56,10 +56,7 @@ jobs:
           if (-not $match.Success) { throw 'Could not find project version in CMakeLists.txt' }
           $version = $match.Groups[1].Value
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          foreach ($extension in '.exe', '.zip') {
-            $path = "build/packages/HonorManager-$version-win64$extension"
-            if (-not (Test-Path $path)) { throw "Missing release package: $path" }
-          }
+          pwsh -NoProfile -File tools/Verify-Package.ps1 -PackageDir build/packages -Version $version
 
       - name: Create GitHub Release
         shell: pwsh

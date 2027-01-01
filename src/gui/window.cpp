@@ -1655,8 +1655,6 @@ private:
                     set(startup_status, L"请用当前登录账户授权。使用另一个管理员账户时无法为当前账户注册任务。");
                 } else if (task_result == HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT)) {
                     set(startup_status, L"注册任务失败：未找到同目录的 honormanager.exe（0x8007064C）。");
-                } else if (task_result == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
-                    set(startup_status, L"注册管理员自启动失败：程序所在目录可被普通用户写入，请将程序安装到受保护目录（如 Program Files）。");
                 } else {
                     wchar_t code[16]{};
                     swprintf(code, std::size(code), L"0x%08lX", static_cast<unsigned long>(task_result));
