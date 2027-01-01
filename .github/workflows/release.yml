@@ -48,29 +48,45 @@ jobs:
           }
 
       - name: Package
-        run: cpack --config build/CPackConfig.cmake -C Release -G "ZIP;NSIS" -B build/packages
-
-      - name: Checksums
         shell: pwsh
         run: |
-          $lines = Get-ChildItem build/packages -File |
-            Where-Object { $_.Extension -in '.zip', '.exe' } |
-            ForEach-Object {
-              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-              "$hash  $($_.Name)"
-            }
-          $lines | Set-Content build/packages/SHA256SUMS.txt
+          pwsh -NoProfile -File tools/Package.ps1 -Format All
+          $content = Get-Content CMakeLists.txt -Raw
+          $match = [regex]::Match($content, 'project\(honormanager VERSION ([0-9]+\.[0-9]+\.[0-9]+)')
+          if (-not $match.Success) { throw 'Could not find project version in CMakeLists.txt' }
+          $version = $match.Groups[1].Value
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($extension in '.exe', '.zip') {
+            $path = "build/packages/HonorManager-$version-win64$extension"
+            if (-not (Test-Path $path)) { throw "Missing release package: $path" }
+          }
 
       - name: Create GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $version = $env:APP_VERSION
+          $installer = "build/packages/HonorManager-$version-win64.exe"
+          $portable = "build/packages/HonorManager-$version-win64.zip"
+          $installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          $portableHash = (Get-FileHash $portable -Algorithm SHA256).Hash
+          $notes = @"
+          ## 下载
+
+          - ``HonorManager-${version}-win64.exe``：自解压安装包，提供开始菜单快捷方式和卸载入口
+          - ``HonorManager-${version}-win64.zip``：免安装压缩包，解压后运行 ``honormanager-gui.exe``
+
+          ## 文件校验
+
+          | 文件 | SHA-256 |
+          | --- | --- |
+          | ``HonorManager-${version}-win64.exe`` | ``$installerHash`` |
+          | ``HonorManager-${version}-win64.zip`` | ``$portableHash`` |
+          "@
           $tag = $env:GITHUB_REF_NAME
-          $ghArgs = @('release', 'create', $tag, '--verify-tag', '--generate-notes', '--title', "Honor Manager $tag")
+          $ghArgs = @('release', 'create', $tag, '--verify-tag', '--generate-notes',
+                      '--notes', $notes, '--title', "Honor Manager $tag")
           if ($tag -match '-') { $ghArgs += '--prerelease' }
-          $assets = Get-ChildItem build/packages -File |
-            Where-Object { $_.Extension -in '.zip', '.exe' -or $_.Name -eq 'SHA256SUMS.txt' } |
-            ForEach-Object FullName
-          $ghArgs += $assets
+          $ghArgs += @($installer, $portable)
           gh @ghArgs
