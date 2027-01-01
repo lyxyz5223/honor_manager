@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,6 +31,7 @@ constexpr UINT completed = WM_APP + 1;
 constexpr UINT tray_event = WM_APP + 2;
 constexpr UINT show_settings = WM_APP + 3;
 constexpr UINT tray_status_ready = WM_APP + 4;
+constexpr UINT startup_finished = WM_APP + 5;
 constexpr UINT tray_icon_id = 1;
 constexpr wchar_t window_class[] = L"HonorManagerSettings";
 constexpr wchar_t window_title[] = L"荣耀硬件设置";
@@ -47,7 +49,7 @@ enum TrayCommand : UINT {
 enum Id {
     title = 100, connection, server_toggle, admin_server, refresh_page,
     nav_battery, nav_performance, nav_display, nav_keyboard, nav_touch, nav_audio, nav_startup, feedback,
-    power_label, power_value, charge_label, charge_begin, charge_end, charge_apply,
+    power_label, power_value, charge_label, charge_begin_label, charge_end_label, charge_begin, charge_end, charge_apply,
     preset_label, preset, preset_apply, charge_disable, battery_note,
     charger_label, charger_info, charger_alert,
     performance_label, performance, performance_apply, performance_note,
@@ -129,6 +131,18 @@ std::wstring wide(std::string_view text)
     return result;
 }
 
+std::string narrow(std::wstring_view text)
+{
+    if (text.empty()) return {};
+    const auto count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+                                           static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (!count) return {};
+    std::string result(count, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()),
+                        result.data(), count, nullptr, nullptr);
+    return result;
+}
+
 std::string field(const Fields& fields, std::string_view name)
 {
     for (const auto& [key, value] : fields) {
@@ -146,20 +160,134 @@ std::optional<int> number(std::string_view text)
     return value;
 }
 
-std::wstring message(const Reply& reply)
+std::optional<int> parse_int(const std::wstring& text)
 {
-    if (reply.error == "uac_cancelled") return L"已取消管理员授权。";
-    auto text = wide(reply.error.empty() ? reply.output : reply.error);
-    const auto last = text.find_last_not_of(L"\r\n");
-    if (last != std::wstring::npos) text.resize(last + 1);
-    return text;
+    if (text.empty() || text.size() > 6) return {};
+    int value = 0;
+    for (const auto ch : text) {
+        if (ch < L'0' || ch > L'9') return {};
+        value = value * 10 + (ch - L'0');
+    }
+    return value;
+}
+
+bool contains(std::string_view text, std::string_view needle)
+{
+    return text.find(needle) != std::string_view::npos;
+}
+
+std::wstring localize_error(std::string_view raw, int code = 0)
+{
+    if (raw == "uac_cancelled") return L"已取消管理员授权。";
+    if (contains(raw, "access denied") || contains(raw, "rejected access")) return L"此功能需要管理员后台。";
+    if (contains(raw, "requires a running server") || contains(raw, "requires the server")) {
+        return L"此功能需要后台正在运行。";
+    }
+    if (contains(raw, "Expected 0 <= start < stop <= 100")) {
+        return L"充电起始百分比必须小于结束百分比，且都在 0 到 100 之间。";
+    }
+    if (contains(raw, "Confirm the supported HONOR power adapter") ||
+        contains(raw, "Confirm the original 200 W HONOR adapter")) {
+        return L"请确认已接入符合要求的荣耀适配器。";
+    }
+    if (contains(raw, "requires AC power") || contains(raw, "at least 20%")) {
+        return L"此操作需要接通电源且电量至少为 20%。";
+    }
+    if (contains(raw, "requires DRA-XX") || contains(raw, "HUNTER controls require")) {
+        return L"当前机型或 BIOS 版本不支持 HUNTER。";
+    }
+    if (contains(raw, "Fan presets require")) return L"进入 HUNTER 后才能调节风扇档位。";
+    if (contains(raw, "HUNTER mode is active")) return L"当前处于 HUNTER 模式，无法执行此操作。";
+    if (contains(raw, "HRESULT")) return L"音频服务不可用或操作被拒绝。";
+    if (contains(raw, "Touchscreen")) return L"触摸屏控制暂不可用。";
+    if (contains(raw, "ICC")) return L"ICC 配色配置操作失败。";
+    if (contains(raw, "display mode") || contains(raw, "display device context")) {
+        return L"无法读取或打开显示器。";
+    }
+    if (contains(raw, "DDC/CI monitor") || contains(raw, "unambiguous DDC")) {
+        return L"未找到可唯一控制的外接显示器。";
+    }
+    if (contains(raw, "color profile API")) return L"Windows 色彩管理接口不可用。";
+    if (contains(raw, "No compatible HONOR touchpad")) return L"未找到受支持的荣耀触控板。";
+    if (contains(raw, "No supported ACPI touchscreen")) return L"未找到受支持的触摸屏控制器。";
+    if (contains(raw, "Multiple touchscreen controllers")) return L"检测到多个触摸屏控制器，无法自动控制。";
+    if (contains(raw, "Touchpad report timed out") || contains(raw, "Incomplete touchpad report")) {
+        return L"触控板报告未能确认发送，请稍后重试。";
+    }
+    if (contains(raw, "Refresh rate is unavailable")) return L"当前分辨率不支持该刷新率。";
+    if (contains(raw, "Display driver rejected the requested refresh rate")) return L"显示驱动拒绝了该刷新率。";
+    if (contains(raw, "Refresh rate readback")) return L"刷新率读回与请求不一致。";
+    if (contains(raw, "requires SDR mode")) return L"此功能需要 SDR 显示模式。";
+    if (contains(raw, "No independently addressable internal display")) {
+        return L"未找到可独立控制的内置显示器。";
+    }
+    if (contains(raw, "Could not enumerate displays")) return L"无法枚举显示器。";
+    if (contains(raw, "No active brightness control interface")) return L"未找到可用的亮度控制接口。";
+    if (contains(raw, "Brightness method returned no result")) return L"亮度设置已发送，但未能确认生效。";
+    if (contains(raw, "Monitor rejected the brightness")) return L"显示器拒绝了亮度设置。";
+    if (contains(raw, "DDC/CI brightness is unavailable")) return L"该外接显示器不支持 DDC/CI 亮度调节。";
+    if (contains(raw, "DDC/CI brightness write failed")) return L"外接显示器亮度写入失败。";
+    if (contains(raw, "External monitor index is unavailable")) return L"外接显示器已断开或编号无效。";
+    if (contains(raw, "ICC profile is not installed")) return L"ICC 配置文件未安装。";
+    if (contains(raw, "Turn off the active color mode")) return L"请先关闭当前色彩模式再更改 ICC。";
+    if (contains(raw, "No previous ICC association")) return L"没有可恢复的 ICC 配色配置。";
+    if (contains(raw, "WMI returned no") || contains(raw, "Honor WMI") ||
+        contains(raw, "instance not found")) {
+        return L"未找到荣耀固件接口，当前机型或固件可能不支持此功能。";
+    }
+    if (contains(raw, "timed out")) return L"操作超时，请稍后重试。";
+    if (contains(raw, "Firmware rejected command")) return L"固件拒绝了此操作。";
+    if (contains(raw, "Firmware response is missing")) return L"固件响应缺少所需数据。";
+    if (contains(raw, "Nahimic")) return L"Nahimic 音效服务不可用。";
+    if (contains(raw, "Realtek microphone") && contains(raw, "rejected")) {
+        return L"麦克风服务拒绝访问，请使用管理员后台。";
+    }
+    if (contains(raw, "No supported Realtek microphone scene")) return L"未找到受支持的麦克风拾音控制。";
+    if (contains(raw, "registry error")) return L"系统中未找到对应的设备设置。";
+    if (contains(raw, "Could not read Windows power status")) return L"无法读取 Windows 电源状态。";
+    if (contains(raw, "Unknown HONOR camera state")) return L"未知的摄像头状态。";
+    if (contains(raw, "An elevated server is already running")) return L"管理员后台已在运行。";
+    if (contains(raw, "Server is busy")) return L"后台正忙，请稍后重试。";
+    if (contains(raw, "Server is not running")) return L"后台未运行。";
+    if (contains(raw, "Elevation requires the same Windows account")) {
+        return L"无法在当前账户或会话中启动管理员后台。";
+    }
+    if (contains(raw, "identity could not be verified") || contains(raw, "Could not verify the current server")) {
+        return L"无法验证后台进程身份，请重试。";
+    }
+    if (contains(raw, "did not release its pipe")) return L"等待旧后台释放通信管道超时，请稍后重试。";
+    if (contains(raw, "pipe") || contains(raw, "protocol")) return L"与后台通信失败，请重启后台后再试。";
+    switch (code) {
+    case 2: return L"当前状态或参数不允许此操作。";
+    case 3: return L"此功能需要管理员后台。";
+    case 4: return L"当前设备或系统不支持此功能。";
+    case 5: return L"固件拒绝了此设置。";
+    case 6: return L"设置已发送，但未能确认生效。";
+    case 0: return L"此功能当前不可用。";
+    default: return L"操作失败，请稍后重试。";
+    }
+}
+
+std::wstring reply_error(const Reply& reply)
+{
+    return localize_error(reply.error.empty() ? reply.output : reply.error, reply.code);
 }
 
 std::wstring setting_note(const Fields& fields, const char* name)
 {
     const auto error = field(fields, name);
-    if (error.find("access denied") != std::string::npos) return L"此功能需要管理员后台。";
-    return wide(error);
+    return error.empty() ? std::wstring{} : localize_error(error);
+}
+
+std::wstring join_notes(std::initializer_list<std::wstring> parts)
+{
+    std::wstring result;
+    for (const auto& part : parts) {
+        if (part.empty()) continue;
+        if (!result.empty()) result += L'\n';
+        result += part;
+    }
+    return result;
 }
 
 struct Combination {
@@ -178,6 +306,7 @@ constexpr Combination color_modes[]{{L"关闭并恢复", "off"}, {L"原生", "na
     {L"SDTV 9300K", "sdtv-9300"}, {L"SDTV PAL", "sdtv-pal"}, {L"摄影与印刷", "printing"},
     {L"Game Pro", "game-pro"}, {L"Magic P3", "magic-p3"}, {L"Magic Vivid", "magic-vivid"}};
 constexpr Combination switches[]{{L"开启", "on"}, {L"关闭", "off"}};
+constexpr Combination gesture_switches[]{{L"启用", "on"}, {L"禁用", "off"}};
 constexpr Combination backlight_modes[]{{L"关闭", "off"}, {L"低", "low"}, {L"高", "high"}, {L"自动", "auto"}};
 constexpr Combination fn_modes[]{{L"多媒体键", "multimedia"}, {L"标准 F1–F12", "function-keys"}};
 constexpr Combination haptics_modes[]{{L"低", "low"}, {L"中", "medium"}, {L"高", "high"}};
@@ -204,6 +333,7 @@ struct Mailbox {
     HWND window = nullptr;
     std::optional<Result> result;
     std::optional<Reply> tray_status;
+    std::optional<std::wstring> startup;
 };
 
 class Window {
@@ -240,6 +370,8 @@ public:
         label(power_label, L"当前供电");
         label(power_value, L"—");
         label(charge_label, L"充电区间 (%)");
+        label(charge_begin_label, L"开始");
+        label(charge_end_label, L"结束");
         edit(charge_begin, true, 3);
         edit(charge_end, true, 3);
         button(charge_apply, L"应用区间");
@@ -256,7 +388,7 @@ public:
         button(performance_apply, L"应用模式");
         label(performance_note, L"");
         label(lid_label, L"开盖开机");
-        create(lid_on, WC_BUTTONW, L"启用", WS_TABSTOP | BS_AUTOCHECKBOX);
+        create(lid_on, WC_BUTTONW, L"启用开盖开机", WS_TABSTOP | BS_AUTOCHECKBOX);
         label(lid_note, L"");
         label(temperature_label, L"温度");
         label(temperature_value, L"—");
@@ -306,7 +438,8 @@ public:
         option(haptics_label, L"触控板振动", haptics_value, haptics_apply, haptics_modes);
         option(pressure_label, L"按压力度", pressure_value, pressure_apply, pressure_modes);
         option(gesture_label, L"触控板手势", gesture_value, gesture_apply, gestures);
-        combo(gesture_switch, switches);
+        combo(gesture_switch, gesture_switches);
+        for (auto id : {haptics_value, pressure_value, gesture_value, gesture_switch}) select(id, -1);
         label(touch_note, L"");
 
         option(mic_label, L"麦克风静音", mic_value, mic_apply, mic_modes);
@@ -384,6 +517,8 @@ public:
         };
         row(power_label, power_value, end_id, 152);
         place(charge_label, x, 194, 142, 25);
+        place(charge_begin_label, input, 165, 54, 22);
+        place(charge_end_label, input + 66, 165, 54, 22);
         place(charge_begin, input, 190, 54, 28);
         place(charge_end, input + 66, 190, 54, 28);
         place(charge_apply, action, 190, 104, 29);
@@ -396,7 +531,7 @@ public:
         row(performance_label, performance, performance_apply, 152);
         place(performance_note, x, 187, span, 38);
         place(lid_label, x, 231, 142, 25);
-        place(lid_on, input, 225, 95, 29);
+        place(lid_on, input, 225, 160, 29);
         place(lid_note, x, 258, span, 34);
         row(temperature_label, temperature_value, end_id, 352);
         row(fan1_label, fan1_value, end_id, 380);
@@ -420,7 +555,7 @@ public:
         row(backlight_label, backlight_value, backlight_apply, 152);
         row(timeout_label, timeout_value, timeout_apply, 195);
         row(fn_label, fn_value, fn_apply, 238);
-        place(keyboard_note, x, 280, span, 70);
+        place(keyboard_note, x, 280, span, 86);
 
         row(screen_label, screen_value, screen_apply, 152);
         row(haptics_label, haptics_value, haptics_apply, 238);
@@ -463,8 +598,15 @@ public:
             }
             return 0;
         case WM_CLOSE:
-            if (tray_added_ || add_tray_icon()) ShowWindow(window_, SW_HIDE);
-            else DestroyWindow(window_);
+            if (tray_added_ || add_tray_icon()) {
+                ShowWindow(window_, SW_HIDE);
+                if (!tray_hint_shown_) {
+                    tray_hint_shown_ = true;
+                    notify_tray(L"荣耀硬件设置仍在后台运行。右键或双击托盘图标可重新打开或退出。", false);
+                }
+            } else {
+                DestroyWindow(window_);
+            }
             return 0;
         case show_settings:
             restore_window();
@@ -473,9 +615,14 @@ public:
             if (HIWORD(lparam) == tray_icon_id) {
                 switch (LOWORD(lparam)) {
                 case WM_CONTEXTMENU:
-                    if (!tray_menu_open_ && !busy_) {
+                    if (!tray_menu_open_) {
                         pending_tray_menu_ = POINT{GET_X_LPARAM(wparam), GET_Y_LPARAM(wparam)};
-                        refresh_tray_status(true);
+                        if (busy_) {
+                            const auto point = std::exchange(pending_tray_menu_, std::nullopt);
+                            show_tray_menu(point->x, point->y);
+                        } else {
+                            refresh_tray_status(true);
+                        }
                     }
                     break;
                 case WM_MOUSEMOVE:
@@ -521,6 +668,7 @@ public:
             return 0;
         case completed: receive(); return 0;
         case tray_status_ready: receive_tray_status(); return 0;
+        case startup_finished: receive_startup(); return 0;
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLORBTN: {
             const auto dc = reinterpret_cast<HDC>(wparam);
@@ -530,8 +678,11 @@ public:
                 id == charger_alert || id == performance_note || id == lid_note || id == fan_note ||
                 id == display_note || id == icc_note || id == keyboard_note || id == touch_note || id == audio_note ||
                 id == startup_note || id == startup_status;
-            SetTextColor(dc, high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) :
-                         id == connection && connected_ ? RGB(13, 109, 87) : secondary ? muted_ink : ink);
+            const auto text_color = id == connection && connected_ ? RGB(13, 109, 87) :
+                id == feedback && feedback_error_ ? RGB(176, 32, 24) :
+                id == charger_alert && charger_alert_warning_ ? RGB(151, 78, 0) :
+                secondary ? muted_ink : ink;
+            SetTextColor(dc, high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : text_color);
             SetBkColor(dc, high_contrast_ ? GetSysColor(COLOR_WINDOW) : header_or_footer ? canvas : card);
             return reinterpret_cast<LRESULT>(high_contrast_ ? GetSysColorBrush(COLOR_WINDOW) :
                                               header_or_footer ? canvas_brush_ : card_brush_);
@@ -557,6 +708,9 @@ private:
     HBRUSH canvas_brush_ = CreateSolidBrush(canvas);
     HBRUSH card_brush_ = CreateSolidBrush(card);
     bool high_contrast_ = false;
+    bool feedback_error_ = false;
+    bool charger_alert_warning_ = false;
+    bool tray_hint_shown_ = false;
     UINT taskbar_created_ = 0;
     bool tray_added_ = false;
     bool tray_menu_open_ = false;
@@ -686,15 +840,20 @@ private:
         tray_refreshing_ = false;
         if (!busy_) {
             tray_fields_ = status && status->code == 0 ? std::move(status->fields) : Fields{};
-            if (!tray_fields_.empty() && !connected_) {
+            if (!tray_fields_.empty()) {
+                const bool was_connected = connected_;
+                const bool was_admin = administrator_;
                 connected_ = true;
                 administrator_ = field(tray_fields_, "privilege") == "administrator";
-                set(connection, administrator_ ? L"●  后台已连接 · 管理员权限" : L"●  后台已连接 · 普通权限");
-                enable_controls();
-            } else if (tray_fields_.empty() && connected_) {
+                if (!was_connected || was_admin != administrator_) {
+                    announce_text(connection, administrator_ ? L"●  后台已连接 · 管理员权限" :
+                                                              L"●  后台已连接 · 普通权限");
+                }
+                if (!was_connected) enable_controls();
+            } else if (connected_) {
                 connected_ = false;
                 administrator_ = false;
-                set(connection, L"○  后台未连接");
+                announce_text(connection, L"○  后台未连接");
                 enable_controls();
             }
             update_tray_tip();
@@ -928,7 +1087,7 @@ private:
         page_ = page;
         show_page();
         if (page == startup_page) {
-            set(feedback, L"");
+            show_feedback(L"", false);
             load_startup();
         } else {
             submit();
@@ -980,7 +1139,7 @@ private:
         const auto group = [&](int top, int bottom, const wchar_t* caption) {
             rounded(dc, pixels(content_left, top, right, bottom),
                     high_contrast_ ? GetSysColor(COLOR_WINDOW) : card,
-                    high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : RGB(219, 229, 239), 15);
+                    high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : RGB(196, 210, 224), 15);
             auto label = pixels(content_left + 18, top + 10, right - 15, top + 35);
             SetTextColor(dc, high_contrast_ ? GetSysColor(COLOR_WINDOWTEXT) : RGB(28, 80, 133));
             DrawTextW(dc, caption, -1, &label, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
@@ -992,9 +1151,9 @@ private:
             group(310, 532, L"风扇与温度");
             break;
         case display_page: group(card_top, 341, L"屏幕控制"); group(353, 532, L"色彩与护眼"); break;
-        case keyboard_page: group(card_top, 359, L"背光与功能键"); break;
+        case keyboard_page: group(card_top, 375, L"背光与功能键"); break;
         case touch_page: group(card_top, 192, L"触摸屏控制"); group(200, 470, L"触控板"); break;
-        case audio_page: group(card_top, 486, L"麦克风、扬声器与摄像头"); break;
+        case audio_page: group(card_top, 512, L"麦克风、扬声器与摄像头"); break;
         case startup_page: group(card_top, 336, L"开机自启动"); break;
         }
         SelectObject(dc, old_font);
@@ -1009,12 +1168,11 @@ private:
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
         const bool primary = id == refresh_page;
-        const auto background = navigation ?
-            (active || pressed ? RGB(38, 64, 93) : rail) :
-            disabled ? RGB(244, 247, 250) :
+        const auto background = disabled ? (navigation ? rail : RGB(244, 247, 250)) :
+            navigation ? (active || pressed ? RGB(38, 64, 93) : rail) :
             primary ? (pressed ? RGB(28, 76, 129) : RGB(34, 96, 162)) :
             pressed ? RGB(222, 236, 250) : RGB(237, 244, 251);
-        const auto foreground = disabled ? RGB(98, 111, 127) :
+        const auto foreground = disabled ? (navigation ? RGB(125, 143, 164) : RGB(98, 111, 127)) :
             navigation ? RGB(237, 245, 255) : primary ? card : RGB(26, 69, 114);
         const auto dc = item.hDC;
         const auto back = high_contrast_ ? GetSysColor(active || pressed ? COLOR_HIGHLIGHT : COLOR_WINDOW) : background;
@@ -1117,6 +1275,21 @@ private:
     void check(Id id, bool on) { SendMessageW(control(id), BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0); }
     int brightness_level() const { return static_cast<int>(SendMessageW(control(brightness), TBM_GETPOS, 0, 0)); }
 
+    void announce_text(Id id, const std::wstring& text)
+    {
+        if (get(id) == text) return;
+        set(id, text);
+        if (const auto child = control(id)) {
+            NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, child, OBJID_CLIENT, CHILDID_SELF);
+        }
+    }
+
+    void show_feedback(const std::wstring& text, bool error)
+    {
+        feedback_error_ = error && !text.empty();
+        announce_text(feedback, feedback_error_ ? L"错误：" + text : text);
+    }
+
     void apply_fonts()
     {
         for (int i = title; i < end_id; ++i) {
@@ -1154,39 +1327,47 @@ private:
     {
         wchar_t command[MAX_PATH]{};
         const auto result = read_startup(command);
+        std::wstring status;
         if (SUCCEEDED(honor::startup::task_status())) {
             select(startup_mode, 2);
-            set(startup_status, std::wstring_view(command).ends_with(L" --startup-tray") ?
+            status = std::wstring_view(command).ends_with(L" --startup-tray") ?
                 L"当前账户的管理员计划任务和托盘启动项已找到。" :
-                L"已找到管理员计划任务，请重新保存以恢复托盘启动项。");
+                L"已找到管理员计划任务，请重新保存以恢复托盘启动项。";
         } else if (result == ERROR_SUCCESS) {
             const std::wstring_view registered(command);
             const bool requires_setup = !registered.ends_with(L" --startup");
             select(startup_mode, requires_setup ? 2 : 1);
-            set(startup_status, requires_setup ? L"已找到旧启动项，请重新保存管理员模式以注册计划任务。" :
-                L"当前账户的普通自启动项已注册，可在 Windows「启动应用」中查看。");
+            status = requires_setup ? L"已找到旧启动项，请重新保存管理员模式以注册计划任务。" :
+                L"当前账户的普通自启动项已注册，可在 Windows「启动应用」中查看。";
         } else {
             select(startup_mode, result == ERROR_FILE_NOT_FOUND ? 0 : -1);
-            set(startup_status, L"当前账户未设置自启动。");
+            status = L"当前账户未设置自启动。";
         }
         if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
-            set(startup_status, L"读取自启动设置失败（Windows 错误 " + std::to_wstring(result) + L"）。");
+            status = result == ERROR_ACCESS_DENIED ?
+                L"读取自启动设置失败：没有权限读取当前账户的启动项。" :
+                L"读取自启动设置失败，请稍后重试（Windows 错误 " + std::to_wstring(result) + L"）。";
         }
+        announce_text(startup_status, status);
     }
 
     void enable_controls()
     {
         const auto usable = !busy_ && connected_;
         const auto enable = [&](Id id, bool yes) { EnableWindow(control(id), yes); };
+        for (int i = battery_page; i <= startup_page; ++i) {
+            enable(static_cast<Id>(nav_battery + i), !busy_);
+        }
         set(server_toggle, connected_ ? L"停止后台" : L"启动后台");
         enable(server_toggle, !busy_);
         enable(admin_server, !busy_ && !administrator_);
         enable(refresh_page, !busy_);
         enable(startup_mode, !busy_);
         enable(startup_apply, !busy_);
-        for (auto id : {charge_begin, charge_end, charge_apply, preset, preset_apply, charge_disable}) {
+        for (auto id : {charge_begin, charge_end, charge_apply, preset, charge_disable}) {
             enable(id, usable && battery_available_);
         }
+        enable(preset_apply, usable && battery_available_ && selection(preset) >= 0);
         enable(performance, usable && performance_available_);
         enable(performance_apply, usable && can_apply_performance());
         enable(lid_on, usable && lid_available_);
@@ -1194,23 +1375,36 @@ private:
         enable(fan_apply, usable && fan_ready_ && selection(fan_level) >= 0);
         enable(monitor_list, usable);
         enable(brightness, usable && brightness_available_);
-        for (auto id : {refresh_rate, refresh_apply}) enable(id, usable && refresh_available_);
-        for (auto id : {eye_mode, eye_apply, color_mode, color_apply}) enable(id, usable && monitor_ == 0 && refresh_available_);
+        enable(refresh_rate, usable && refresh_available_);
+        enable(refresh_apply, usable && refresh_available_ && selection(refresh_rate) >= 0);
+        for (const auto id : {eye_mode, color_mode}) enable(id, usable && monitor_ == 0);
+        enable(eye_apply, usable && monitor_ == 0 && selection(eye_mode) >= 0);
+        enable(color_apply, usable && monitor_ == 0 && selection(color_mode) >= 0);
         enable(icc_name, usable && icc_available_);
         enable(icc_apply, usable && icc_available_ && selection(icc_name) >= 0);
         enable(awake_on, usable);
         enable(backlight_value, usable && backlight_available_);
-        enable(backlight_apply, usable && backlight_available_);
+        enable(backlight_apply, usable && backlight_available_ && selection(backlight_value) >= 0);
         for (const auto id : {timeout_value, timeout_apply}) enable(id, usable && backlight_available_);
-        for (const auto id : {fn_value, fn_apply}) enable(id, usable && fn_available_);
-        for (const auto id : {screen_value, screen_apply}) enable(id, usable && screen_available_);
-        for (const auto id : {haptics_value, haptics_apply, pressure_value, pressure_apply,
-                              gesture_value, gesture_switch, gesture_apply}) enable(id, usable && pad_available_);
-        for (const auto id : {mic_value, mic_apply}) enable(id, usable && mic_available_);
-        for (const auto id : {sync_value, sync_apply}) enable(id, usable);
-        for (const auto id : {camera_value, camera_apply}) enable(id, usable && camera_available_);
-        for (const auto id : {speaker_value, speaker_apply}) enable(id, usable && speaker_available_);
-        for (const auto id : {pickup_value, pickup_apply}) enable(id, usable && pickup_available_);
+        for (const auto id : {fn_value}) enable(id, usable && fn_available_);
+        enable(fn_apply, usable && fn_available_ && selection(fn_value) >= 0);
+        enable(screen_value, usable && screen_available_);
+        enable(screen_apply, usable && screen_available_ && selection(screen_value) >= 0);
+        const auto pad = usable && pad_available_;
+        for (const auto id : {haptics_value, pressure_value, gesture_value, gesture_switch}) enable(id, pad);
+        enable(haptics_apply, pad && selection(haptics_value) >= 0);
+        enable(pressure_apply, pad && selection(pressure_value) >= 0);
+        enable(gesture_apply, pad && selection(gesture_value) >= 0 && selection(gesture_switch) >= 0);
+        for (const auto id : {mic_value}) enable(id, usable && mic_available_);
+        enable(mic_apply, usable && mic_available_ && selection(mic_value) >= 0);
+        for (const auto id : {sync_value}) enable(id, usable);
+        enable(sync_apply, usable && selection(sync_value) >= 0);
+        for (const auto id : {camera_value}) enable(id, usable && camera_available_);
+        enable(camera_apply, usable && camera_available_ && selection(camera_value) >= 0);
+        for (const auto id : {speaker_value}) enable(id, usable && speaker_available_);
+        enable(speaker_apply, usable && speaker_available_ && selection(speaker_value) >= 0);
+        for (const auto id : {pickup_value}) enable(id, usable && pickup_available_);
+        enable(pickup_apply, usable && pickup_available_ && selection(pickup_value) >= 0);
     }
 
     void submit(Arguments action = {}, ServerAction server_action = ServerAction::none,
@@ -1220,10 +1414,10 @@ private:
         const bool stopping = server_action == ServerAction::stop || server_action == ServerAction::stop_and_exit;
         busy_ = true;
         enable_controls();
-        set(feedback, server_action == ServerAction::elevate ? L"等待 Windows 管理员授权…" :
+        show_feedback(server_action == ServerAction::elevate ? L"等待 Windows 管理员授权…" :
                       server_action == ServerAction::start ? L"正在启动后台…" :
                       stopping ? L"正在停止后台…" :
-                      action.empty() ? L"正在读取状态…" : L"正在应用设置…");
+                      action.empty() ? L"正在读取状态…" : L"正在应用设置…", false);
         const auto box = mailbox_;
         const auto page = page_;
         const auto monitor = monitor_;
@@ -1283,7 +1477,7 @@ private:
         } catch (const std::exception& error) {
             busy_ = false;
             enable_controls();
-            set(feedback, wide(error.what()));
+            show_feedback(localize_error(error.what()), true);
             notify_tray(get(feedback), true);
         }
     }
@@ -1303,7 +1497,7 @@ private:
         busy_ = false;
         connected_ = result->snapshot.code == 0 && !result->snapshot.fields.empty();
         administrator_ = connected_ && field(result->snapshot.fields, "privilege") == "administrator";
-        set(connection, !connected_ ? L"○  后台未连接" :
+        announce_text(connection, !connected_ ? L"○  后台未连接" :
                         administrator_ ? L"●  后台已连接 · 管理员权限" : L"●  后台已连接 · 普通权限");
         switch (result->page) {
         case battery_page: render_battery(result->snapshot.fields); break;
@@ -1328,28 +1522,41 @@ private:
                     if (result->change->output.starts_with("requested_preset=")) {
                         const auto observed = field(result->snapshot.fields, "fan_preset");
                         const bool verified = result->change->output.find("verified_preset=") != std::string::npos;
-                        set(feedback, observed.empty() ?
+                        show_feedback(observed.empty() ?
                             (verified ? L"风扇档位已写入并读回确认。" : L"固件已应答，当前档位未知。") :
-                            L"当前读回 " + wide(observed) + L" 档。转速可能滞后，可稍后刷新。");
+                            L"当前读回 " + wide(observed) + L" 档。转速可能滞后，可稍后刷新。", false);
                     } else {
-                        set(feedback, result->change->output.find("firmware_acknowledged=true") != std::string::npos ?
-                            L"固件已应答。当前值无法读回。" : L"命令已执行。");
+                        show_feedback(result->change->output.find("firmware_acknowledged=true") != std::string::npos ?
+                            L"固件已应答。当前值无法读回。" : L"命令已执行。", false);
                     }
                     break;
-                case ServerAction::start: set(feedback, L"后台已启动。"); break;
-                case ServerAction::elevate: set(feedback, L"管理员后台已启动。"); break;
-                case ServerAction::stop: set(feedback, L"后台已停止。"); break;
+                case ServerAction::start: show_feedback(L"后台已启动。", false); break;
+                case ServerAction::elevate: show_feedback(L"管理员后台已启动。", false); break;
+                case ServerAction::stop: show_feedback(L"后台已停止。", false); break;
                 case ServerAction::stop_and_exit: break;
                 }
             } else {
-                set(feedback, message(*result->change));
+                show_feedback(reply_error(*result->change), true);
             }
             notify_tray(get(feedback), result->change->code != 0);
         } else if (!connected_) {
-            set(feedback, message(result->snapshot));
+            show_feedback(reply_error(result->snapshot), true);
         } else {
-            set(feedback, L"");
+            show_feedback(L"", false);
         }
+    }
+
+    void receive_startup()
+    {
+        std::optional<std::wstring> status;
+        {
+            std::lock_guard lock(mailbox_->mutex);
+            status.swap(mailbox_->startup);
+        }
+        if (!status) return;
+        busy_ = false;
+        enable_controls();
+        announce_text(startup_status, *status);
     }
 
     void render_battery(const Fields& fields)
@@ -1384,17 +1591,21 @@ private:
 
         const auto warning = field(fields, "charger_warning");
         const auto monitoring = field(fields, "charger_monitor");
+        charger_alert_warning_ = false;
+        std::wstring alert;
         if (warning == "weak_or_nonstandard") {
-            set(charger_alert, L"固件告警：充电器功率不足或非标配，可能影响性能和充电。");
+            alert = L"固件告警：充电器功率不足或非标配，可能影响性能和充电。";
+            charger_alert_warning_ = true;
         } else if (warning == "usb_power_error" || warning == "thunderbolt_power_error") {
-            set(charger_alert, L"固件告警：USB-C 供电异常。");
+            alert = L"固件告警：USB-C 供电异常。";
+            charger_alert_warning_ = true;
         } else if (monitoring == "access_denied") {
-            set(charger_alert, L"充电器告警监听需要管理员后台。");
+            alert = L"充电器告警监听需要管理员后台。";
         } else if (monitoring == "unavailable") {
-            set(charger_alert, L"充电器告警监听不可用。");
-        } else {
-            set(charger_alert, L"");
+            alert = L"充电器告警监听不可用。";
         }
+        announce_text(charger_alert, alert);
+        InvalidateRect(control(charger_alert), nullptr, TRUE);
     }
 
     void render_performance(const Fields& fields)
@@ -1483,9 +1694,9 @@ private:
         select_value(backlight_value, backlight_modes, light);
         set(timeout_value, wide(field(fields, "backlight_timeout")));
         select_value(fn_value, fn_modes, fn);
-        set(keyboard_note, setting_note(fields, "backlight_error") + L"\n" +
-                           setting_note(fields, "backlight_timeout_error") + L"\n" +
-                           setting_note(fields, "fn_error"));
+        set(keyboard_note, join_notes({setting_note(fields, "backlight_error"),
+                                       setting_note(fields, "backlight_timeout_error"),
+                                       setting_note(fields, "fn_error")}));
     }
 
     void render_touch(const Fields& fields)
@@ -1494,9 +1705,9 @@ private:
         screen_available_ = !screen.empty();
         pad_available_ = field(fields, "pad") == "available";
         select_value(screen_value, switches, screen);
-        set(touch_note, setting_note(fields, "screen_error") + L"\n" +
-                        setting_note(fields, "pad_error") +
-                        (pad_available_ ? L"\n触控板振动、按压力度和手势只确认报告发送。" : L""));
+        set(touch_note, join_notes({setting_note(fields, "screen_error"),
+                                    setting_note(fields, "pad_error"),
+                                    pad_available_ ? L"触控板振动、按压力度和手势不会读回当前值，只确认报告发送；请选择后点击“应用”。" : L""}));
     }
 
     void render_audio(const Fields& fields)
@@ -1514,10 +1725,10 @@ private:
         select_value(camera_value, switches, camera);
         select_value(speaker_value, speaker_modes, speaker);
         select_value(pickup_value, pickup_modes, pickup);
-        set(audio_note, setting_note(fields, "mic_error") + L"\n" +
-                        setting_note(fields, "camera_error") + L"\n" +
-                        setting_note(fields, "speaker_error") + L"\n" +
-                        setting_note(fields, "pickup_error"));
+        set(audio_note, join_notes({setting_note(fields, "mic_error"),
+                                    setting_note(fields, "camera_error"),
+                                    setting_note(fields, "speaker_error"),
+                                    setting_note(fields, "pickup_error")}));
     }
 
     void render_display(const Fields& fields, int requested)
@@ -1569,7 +1780,8 @@ private:
         }
         if (!icc_file.empty()) {
             const auto text = reinterpret_cast<LPARAM>(icc_file.c_str());
-            const auto existing = SendMessageW(control(icc_name), CB_FINDSTRINGEXACT, -1, text);
+            const auto existing = SendMessageW(control(icc_name), CB_FINDSTRINGEXACT,
+                                               static_cast<WPARAM>(-1), text);
             const auto index = existing == CB_ERR ? SendMessageW(control(icc_name), CB_ADDSTRING, 0, text) : existing;
             select(icc_name, static_cast<int>(index));
         }
@@ -1592,6 +1804,9 @@ private:
         if (note.empty()) note = setting_note(fields, "refresh_error");
         if (note.empty() && monitor_ == 0 && !eye.empty() && eye != "off" && eye_matches != "yes") {
             note = eye_matches == "no" ? L"当前伽马与本程序应用的护眼模式不一致。" : L"无法读回当前护眼伽马。";
+        }
+        if (note.empty() && connected_ && monitor_ != 0) {
+            note = L"外接显示器仅支持亮度调节（DDC/CI）。";
         }
         set(display_note, monitor_ != requested ? L"显示设备已变化，请刷新后再调节。" : note);
     }
@@ -1619,7 +1834,7 @@ private:
         if (id == admin_server && notification == BN_CLICKED) { submit({}, ServerAction::elevate); return; }
         if (id == refresh_page && notification == BN_CLICKED) {
             if (page_ == startup_page) {
-                set(feedback, L"");
+                show_feedback(L"", false);
                 load_startup();
             } else {
                 submit();
@@ -1628,51 +1843,83 @@ private:
         }
         if (id == startup_apply && notification == BN_CLICKED) {
             const auto mode = selection(startup_mode);
-            if (mode < 0) { set(startup_status, L"请先选择要保存的启动方式。"); return; }
-            set(startup_status, mode == 2 ? L"正在申请管理员授权以注册计划任务…" : L"正在保存自启动设置…");
-            UpdateWindow(control(startup_status));
-            const bool had_task = SUCCEEDED(honor::startup::task_status());
-            wchar_t previous[MAX_PATH]{};
-            const auto read_result = read_startup(previous);
-            const bool was_admin = read_result == ERROR_SUCCESS &&
-                (std::wstring_view(previous).ends_with(L" --startup-tray") ||
-                 std::wstring_view(previous).ends_with(L" --startup-elevated"));
-            HRESULT task_result = S_OK;
+            if (mode < 0) {
+                announce_text(startup_status, L"请先选择要保存的启动方式。");
+                return;
+            }
+            if (busy_) return;
+            busy_ = true;
+            enable_controls();
+            announce_text(startup_status, mode == 2 ? L"正在申请管理员授权以注册计划任务…" : L"正在保存自启动设置…");
+            const auto box = mailbox_;
             try {
-                if (mode == 2 || had_task || was_admin) {
-                    task_result = honor::startup::configure_task(mode == 2);
-                }
+                std::thread([box, mode] {
+                    std::wstring status;
+                    try {
+                        const bool had_task = SUCCEEDED(honor::startup::task_status());
+                        wchar_t previous[MAX_PATH]{};
+                        const auto read_result = read_startup(previous);
+                        const bool was_admin = read_result == ERROR_SUCCESS &&
+                            (std::wstring_view(previous).ends_with(L" --startup-tray") ||
+                             std::wstring_view(previous).ends_with(L" --startup-elevated"));
+                        HRESULT task_result = S_OK;
+                        try {
+                            if (mode == 2 || had_task || was_admin) {
+                                task_result = honor::startup::configure_task(mode == 2);
+                            }
+                        } catch (const std::exception& error) {
+                            honor::log::write(honor::log::Channel::gui, "startup_task_failed", error.what(), 1);
+                            status = L"保存管理员自启动失败：" + localize_error(error.what());
+                        }
+                        if (status.empty() && FAILED(task_result)) {
+                            honor::log::write(honor::log::Channel::gui, "startup_task_failed", {}, task_result);
+                            if (task_result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                                status = L"已取消管理员授权，未保存自启动设置。";
+                            } else if (task_result == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER)) {
+                                status = L"请用当前登录账户授权。使用另一个管理员账户时无法为当前账户注册任务。";
+                            } else if (task_result == HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT)) {
+                                status = L"注册任务失败：未找到同目录的 honormanager.exe，请重新安装程序。";
+                            } else if (task_result == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
+                                status = L"注册管理员自启动失败：程序所在目录可被普通用户写入，请将程序安装到受保护目录（如 Program Files）。";
+                            } else {
+                                status = L"申请授权或注册计划任务失败，请稍后重试或查看运行日志。";
+                            }
+                        }
+                        if (status.empty()) {
+                            const auto result = save_startup(mode);
+                            honor::log::write(honor::log::Channel::gui, "startup_settings",
+                                              mode == 2 ? "administrator" : mode == 1 ? "standard" : "disabled", result);
+                            if (result != ERROR_SUCCESS && mode == 2 && !had_task) {
+                                try { honor::startup::configure_task(false); } catch (...) {}
+                            }
+                            if (result == ERROR_SUCCESS) {
+                                status = mode == 2 ? L"管理员计划任务和托盘启动项已保存，下次登录生效。" :
+                                    mode == 1 ? L"普通自启动已注册。下次登录生效，无需 UAC 或计划任务。" :
+                                                L"已关闭当前账户的自启动。";
+                            } else if (result == ERROR_ACCESS_DENIED) {
+                                status = L"保存自启动设置失败：没有权限写入当前账户的启动项。";
+                            } else {
+                                status = L"保存自启动设置失败，请稍后重试（Windows 错误 " + std::to_wstring(result) + L"）。";
+                            }
+                        }
+                    } catch (const std::exception& error) {
+                        honor::log::write(honor::log::Channel::gui, "startup_settings_failed", error.what(), 1);
+                        status = L"保存自启动设置失败，请稍后重试或查看运行日志。";
+                    } catch (...) {
+                        status = L"保存自启动设置失败，请稍后重试或查看运行日志。";
+                    }
+                    std::lock_guard lock(box->mutex);
+                    if (box->window) {
+                        box->startup = std::move(status);
+                        PostMessageW(box->window, startup_finished, 0, 0);
+                    }
+                }).detach();
             } catch (const std::exception& error) {
+                busy_ = false;
+                enable_controls();
                 honor::log::write(honor::log::Channel::gui, "startup_task_failed", error.what(), 1);
-                set(startup_status, wide(error.what()));
-                return;
+                announce_text(startup_status, L"无法启动保存任务，请稍后重试。");
             }
-            if (FAILED(task_result)) {
-                honor::log::write(honor::log::Channel::gui, "startup_task_failed", {}, task_result);
-                if (task_result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-                    set(startup_status, L"已取消管理员授权，未保存自启动设置。");
-                } else if (task_result == HRESULT_FROM_WIN32(ERROR_INVALID_OWNER)) {
-                    set(startup_status, L"请用当前登录账户授权。使用另一个管理员账户时无法为当前账户注册任务。");
-                } else if (task_result == HRESULT_FROM_WIN32(ERROR_INSTALL_SOURCE_ABSENT)) {
-                    set(startup_status, L"注册任务失败：未找到同目录的 honormanager.exe（0x8007064C）。");
-                } else if (task_result == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
-                    set(startup_status, L"注册管理员自启动失败：程序所在目录可被普通用户写入，请将程序安装到受保护目录（如 Program Files）。");
-                } else {
-                    wchar_t code[16]{};
-                    swprintf(code, std::size(code), L"0x%08lX", static_cast<unsigned long>(task_result));
-                    set(startup_status, L"申请授权或注册计划任务失败（" + std::wstring(code) + L"）。");
-                }
-                return;
-            }
-            const auto result = save_startup(mode);
-            honor::log::write(honor::log::Channel::gui, "startup_settings",
-                              mode == 2 ? "administrator" : mode == 1 ? "standard" : "disabled", result);
-            if (result != ERROR_SUCCESS && mode == 2 && !had_task) honor::startup::configure_task(false);
-            set(startup_status, result == ERROR_SUCCESS ?
-                (mode == 2 ? L"管理员计划任务和托盘启动项已保存，下次登录生效。" :
-                 mode == 1 ? L"普通自启动已注册。下次登录生效，无需 UAC 或计划任务。" :
-                             L"已关闭当前账户的自启动。") :
-                L"保存自启动设置失败（Windows 错误 " + std::to_wstring(result) + L"）。");
             return;
         }
         if (!connected_) return;
@@ -1681,17 +1928,20 @@ private:
             submit();
             return;
         }
-        if ((id == performance || id == backlight_value || id == fan_level || id == icc_name) &&
-            notification == CBN_SELCHANGE) {
+        if (notification == CBN_SELCHANGE) {
             enable_controls();
             return;
         }
         if (notification != BN_CLICKED) return;
         if (id == charge_apply) {
-            const auto first = get(charge_begin);
-            const auto last = get(charge_end);
-            submit({"battery", "set", "--start", {first.begin(), first.end()},
-                    "--stop", {last.begin(), last.end()}});
+            const auto start = parse_int(get(charge_begin));
+            const auto stop = parse_int(get(charge_end));
+            if (!start || !stop || *stop > 100 || *start >= *stop) {
+                announce_text(battery_note, L"请输入有效区间：开始百分比必须小于结束百分比，且都在 0 到 100 之间。");
+                SetFocus(control(start ? charge_end : charge_begin));
+                return;
+            }
+            submit({"battery", "set", "--start", std::to_string(*start), "--stop", std::to_string(*stop)});
         } else if (id == preset_apply) {
             const auto selected = selection(preset);
             if (selected >= 0) submit({"battery", "preset", charge_presets[selected].value});
@@ -1718,15 +1968,20 @@ private:
             const auto selected = selection(color_mode);
             if (selected >= 0) submit({"display", "color", color_modes[selected].value});
         } else if (id == icc_apply) {
-            const auto profile = get(icc_name);
+            const auto profile = narrow(get(icc_name));
             if (!profile.empty()) {
-                submit({"display", "icc", "set", {profile.begin(), profile.end()}});
+                submit({"display", "icc", "set", profile});
             }
         } else if (id == backlight_apply) {
             apply_value(backlight_value, backlight_modes, {"backlight", "set"});
         } else if (id == timeout_apply) {
-            const auto seconds = get(timeout_value);
-            submit({"backlight", "timeout", {seconds.begin(), seconds.end()}});
+            const auto seconds = parse_int(get(timeout_value));
+            if (!seconds || *seconds > 300) {
+                announce_text(keyboard_note, L"请输入 0 到 300 之间的秒数（0 表示不自动关闭）。");
+                SetFocus(control(timeout_value));
+                return;
+            }
+            submit({"backlight", "timeout", std::to_string(*seconds)});
         } else if (id == fn_apply) {
             apply_value(fn_value, fn_modes, {"fn-lock", "set"});
         } else if (id == screen_apply) {
@@ -1737,7 +1992,7 @@ private:
             apply_value(pressure_value, pressure_modes, {"touchpad", "pressure"});
         } else if (id == gesture_apply) {
             const auto selected = selection(gesture_value);
-            if (selected >= 0) apply_value(gesture_switch, switches, {"touchpad", "gesture", gestures[selected].value});
+            if (selected >= 0) apply_value(gesture_switch, gesture_switches, {"touchpad", "gesture", gestures[selected].value});
         } else if (id == mic_apply) {
             apply_value(mic_value, mic_modes, {"audio", "mic", "set"});
         } else if (id == sync_apply) {
