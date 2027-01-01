@@ -72,7 +72,7 @@ ChargerStatus read_charger_status()
             const auto microwatts = static_cast<std::int64_t>(*mv) * *ma;
             if (microwatts <= 400'000'000) best = std::max(best, microwatts);
         }
-        if (status.on_ac == true && ports_without_contract == 2 && is_dra_c233_bios_114()) {
+        if (status.on_ac == true && ports_without_contract == 2 && is_dra_c233_supported_bios()) {
             // On this firmware, 06 3C returned 01 on the 200 W barrel supply
             // and 00 both on battery and while USB-C negotiated 135 W.
             const auto response = read_optional(session, 0x3C06);
@@ -98,8 +98,8 @@ ChargerStatus read_charger_status()
 
 unsigned read_charger_adapter_raw()
 {
-    if (!is_dra_c233_bios_114()) {
-        throw HardwareError(ExitCode::unsupported, "The raw adapter query is available only on DRA-XX, SKU C233, BIOS 1.14");
+    if (!is_dra_c233_supported_bios()) {
+        throw HardwareError(ExitCode::unsupported, "The raw adapter query is available only on DRA-XX, SKU C233, BIOS 1.14 or newer");
     }
     HonorWmiSession session;
     // WmiTable maps 02 0E to GADI. Selector 01 returns a word whose meaning is unverified.
