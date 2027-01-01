@@ -10,8 +10,11 @@
 #include <algorithm>
 #include <charconv>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace honor::ipc {
 namespace {
@@ -63,29 +66,48 @@ Endpoint endpoint()
                 std::to_wstring(session), sid.get(), session};
 }
 
-bool client_matches(HANDLE pipe, const Endpoint& local)
+enum class PeerCheck { match, mismatch, inaccessible };
+
+PeerCheck check_peer(HANDLE pipe, const Endpoint& local, bool server_side)
 {
+    ULONG session = 0;
+    const auto session_result = server_side ? GetNamedPipeClientSessionId(pipe, &session)
+                                            : GetNamedPipeServerSessionId(pipe, &session);
+    if (session_result && session != local.session) return PeerCheck::mismatch;
     ULONG pid = 0;
-    if (!GetNamedPipeClientProcessId(pipe, &pid) || pid == 0) return false;
+    const auto pid_result = server_side ? GetNamedPipeClientProcessId(pipe, &pid)
+                                        : GetNamedPipeServerProcessId(pipe, &pid);
+    if (!pid_result || pid == 0) return PeerCheck::mismatch;
     Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-    if (!process.get()) return false;
+    if (!process.get()) {
+        return !server_side && GetLastError() == ERROR_ACCESS_DENIED ? PeerCheck::inaccessible
+                                                                     : PeerCheck::mismatch;
+    }
     HANDLE raw_token = nullptr;
-    if (!OpenProcessToken(process.get(), TOKEN_QUERY, &raw_token)) return false;
+    if (!OpenProcessToken(process.get(), TOKEN_QUERY, &raw_token)) {
+        return !server_side && GetLastError() == ERROR_ACCESS_DENIED ? PeerCheck::inaccessible
+                                                                     : PeerCheck::mismatch;
+    }
     Handle token(raw_token);
     DWORD size = 0;
     GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
-    if (size == 0) return false;
+    if (size == 0) return PeerCheck::mismatch;
     std::vector<unsigned char> buffer(size);
-    if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size)) return false;
+    if (!GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size)) {
+        return PeerCheck::mismatch;
+    }
     const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
     wchar_t* raw_sid = nullptr;
-    if (!ConvertSidToStringSidW(user->User.Sid, &raw_sid)) return false;
+    if (!ConvertSidToStringSidW(user->User.Sid, &raw_sid)) return PeerCheck::mismatch;
     std::unique_ptr<wchar_t, LocalDeleter> sid(raw_sid);
-    if (local.sid != sid.get()) return false;
-    DWORD session = 0;
-    DWORD session_size = sizeof(session);
-    if (!GetTokenInformation(token.get(), TokenSessionId, &session, sizeof(session), &session_size)) return false;
-    return session == local.session;
+    if (local.sid != sid.get()) return PeerCheck::mismatch;
+    DWORD token_session = 0;
+    DWORD session_size = sizeof(token_session);
+    if (!GetTokenInformation(token.get(), TokenSessionId, &token_session, sizeof(token_session),
+                             &session_size)) {
+        return PeerCheck::mismatch;
+    }
+    return token_session == local.session ? PeerCheck::match : PeerCheck::mismatch;
 }
 
 std::wstring executable_path(bool sibling)
@@ -202,14 +224,20 @@ struct ServerNotRunning : std::runtime_error {
     ServerNotRunning() : std::runtime_error("Server is not running. Run honormanager server start or use --direct.") {}
 };
 
-Handle connect(const std::wstring& name, DWORD timeout)
+Handle connect(const Endpoint& local, DWORD timeout)
 {
     for (int attempt = 0; attempt < 2; ++attempt) {
-        const auto raw = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+        const auto raw = CreateFileW(local.name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                                      OPEN_EXISTING, FILE_FLAG_OVERLAPPED |
                                          SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (raw != INVALID_HANDLE_VALUE) {
             Handle pipe(raw);
+            // Reject a pipe created by another account or logon session. An
+            // elevated same-account server cannot always be token-queried from
+            // a standard client, so that case falls back to the session check.
+            if (check_peer(pipe.get(), local, false) == PeerCheck::mismatch) {
+                throw std::runtime_error("Server identity could not be verified");
+            }
             DWORD mode = PIPE_READMODE_MESSAGE;
             if (!SetNamedPipeHandleState(pipe.get(), &mode, nullptr, nullptr)) fail("Set pipe read mode");
             return pipe;
@@ -219,7 +247,7 @@ Handle connect(const std::wstring& name, DWORD timeout)
             throw ServerNotRunning{};
         }
         if (error != ERROR_PIPE_BUSY) fail("Connect to server", error);
-        if (!WaitNamedPipeW(name.c_str(), timeout)) {
+        if (!WaitNamedPipeW(local.name.c_str(), timeout)) {
             const auto wait_error = GetLastError();
             if (wait_error == ERROR_FILE_NOT_FOUND) throw ServerNotRunning{};
             fail("Connect to server", wait_error);
@@ -241,9 +269,9 @@ Reply request(const Arguments& arguments, unsigned reply_timeout_ms)
         const auto elapsed = GetTickCount64() - started;
         return elapsed >= reply_timeout_ms ? 1u : static_cast<DWORD>(reply_timeout_ms - elapsed);
     };
-    // A busy server holds the only pipe instance while a command runs, so the
+    // A busy server may hold all pipe instances while commands run, so the
     // connection wait shares the caller's reply timeout instead of a fixed 3 s.
-    auto pipe = connect(endpoint().name, remaining());
+    auto pipe = connect(endpoint(), remaining());
     send(pipe.get(), pack(fields), std::min<DWORD>(io_timeout, remaining()));
     const auto reply = unpack(receive(pipe.get(), remaining()));
     send(pipe.get(), "ack", std::min<DWORD>(io_timeout, remaining()));
@@ -268,6 +296,117 @@ Reply stop_if_running()
     }
 }
 
+constexpr unsigned pipe_instances = 4;
+
+void handle_connection(HANDLE pipe, const Endpoint& local, const Dispatch& dispatch,
+                       const std::function<void()>& on_stop, HANDLE stop_event,
+                       std::mutex& dispatch_mutex)
+{
+    try {
+        if (check_peer(pipe, local, true) != PeerCheck::match) {
+            log::write(log::Channel::server, "client_rejected", "account or session mismatch",
+                       ERROR_ACCESS_DENIED);
+            DisconnectNamedPipe(pipe);
+            return;
+        }
+        Reply reply;
+        try {
+            const auto args = unpack(receive(pipe, io_timeout));
+            if (args == Arguments{"server", "status"}) {
+                reply = {0, "server=running pid=" + std::to_string(GetCurrentProcessId()) + "\n", {}};
+            } else if (args == Arguments{"server", "privilege"}) {
+                reply = {0, elevated() ? "administrator" : "standard", {}};
+            } else if (args == Arguments{"server", "stop"}) {
+                std::lock_guard lock(dispatch_mutex);
+                std::string warning;
+                try {
+                    on_stop();
+                } catch (const std::exception& error) {
+                    log::write(log::Channel::server, "cleanup_failed", error.what(), 1);
+                    warning = std::string("Cleanup failed: ") + error.what() + '\n';
+                } catch (...) {
+                    log::write(log::Channel::server, "cleanup_failed", "unknown error", 1);
+                    warning = "Cleanup failed: unknown error\n";
+                }
+                reply = {0, "server=stopped\n", std::move(warning)};
+                SetEvent(stop_event);
+            } else {
+                std::unique_lock lock(dispatch_mutex);
+                if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) {
+                    reply = {1, {}, "Server is stopping\n"};
+                } else {
+                    reply = dispatch(args);
+                }
+            }
+        } catch (const std::exception& error) {
+            log::write(log::Channel::server, "request_failed", error.what(), 1);
+            reply = {1, {}, std::string(error.what()) + '\n'};
+        }
+        Arguments fields{std::string(protocol), std::to_string(reply.code), reply.output, reply.error};
+        for (const auto& [key, value] : reply.fields) {
+            fields.push_back(key);
+            fields.push_back(value);
+        }
+        auto message = pack(fields);
+        if (message.size() > capacity) {
+            log::write(log::Channel::server, "reply_too_large", {}, 1);
+            fields = {std::string(protocol), "1", {},
+                      "Server reply exceeds the pipe protocol limit\n"};
+            message = pack(fields);
+        }
+        send(pipe, message, io_timeout);
+        // Wait for the caller to consume the reply before disconnecting the pipe.
+        receive(pipe, io_timeout);
+    } catch (const std::exception& error) {
+        // A timed-out or disconnected client must not stop the server.
+        log::write(log::Channel::server, "connection_failed", error.what(), 1);
+    }
+    DisconnectNamedPipe(pipe);
+}
+
+void serve_pipe(HANDLE pipe, const Endpoint& local, const Dispatch& dispatch,
+                const std::function<void()>& on_stop, HANDLE stop_event,
+                std::mutex& dispatch_mutex)
+{
+    try {
+        while (WaitForSingleObject(stop_event, 0) != WAIT_OBJECT_0) {
+            Operation operation;
+            if (!ConnectNamedPipe(pipe, &operation.state)) {
+                const auto error = GetLastError();
+                if (error == ERROR_IO_PENDING) {
+                    const HANDLE events[]{operation.state.hEvent, stop_event};
+                    const auto waited = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+                    if (waited != WAIT_OBJECT_0) {
+                        CancelIoEx(pipe, &operation.state);
+                        DWORD ignored = 0;
+                        GetOverlappedResult(pipe, &operation.state, &ignored, TRUE);
+                        break;
+                    }
+                    DWORD bytes = 0;
+                    if (!GetOverlappedResult(pipe, &operation.state, &bytes, FALSE)) {
+                        const auto result_error = GetLastError();
+                        if (result_error == ERROR_OPERATION_ABORTED ||
+                            result_error == ERROR_BROKEN_PIPE) {
+                            break;
+                        }
+                        DisconnectNamedPipe(pipe);
+                        continue;
+                    }
+                } else if (error == ERROR_NO_DATA) {
+                    DisconnectNamedPipe(pipe);
+                    continue;
+                } else if (error != ERROR_PIPE_CONNECTED) {
+                    log::write(log::Channel::server, "accept_failed", {}, error);
+                    break;
+                }
+            }
+            handle_connection(pipe, local, dispatch, on_stop, stop_event, dispatch_mutex);
+        }
+    } catch (const std::exception& error) {
+        log::write(log::Channel::server, "connection_failed", error.what(), 1);
+    }
+}
+
 void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
 {
     const auto local = endpoint();
@@ -279,84 +418,42 @@ void serve(const Dispatch& dispatch, const std::function<void()>& on_stop)
     }
     std::unique_ptr<void, LocalDeleter> security(raw_security);
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), security.get(), FALSE};
-    const auto raw = CreateNamedPipeW(local.name.c_str(),
-                                      PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
-                                          FILE_FLAG_FIRST_PIPE_INSTANCE,
-                                      PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
-                                      1, capacity, capacity, 0, &attributes);
-    if (raw == INVALID_HANDLE_VALUE) fail("Create local server pipe");
-    Handle pipe(raw);
-    log::write(log::Channel::server, "ready");
-    bool stop = false;
-    while (!stop) {
-        Operation operation;
-        if (!ConnectNamedPipe(pipe.get(), &operation.state)) {
-            const auto error = GetLastError();
-            if (error == ERROR_IO_PENDING) {
-                operation.wait(pipe.get(), INFINITE, "Accept pipe connection");
-            } else if (error == ERROR_NO_DATA) {
-                DisconnectNamedPipe(pipe.get());
-                continue;
-            } else if (error != ERROR_PIPE_CONNECTED) {
-                fail("Accept pipe connection", error);
-            }
+    std::vector<HANDLE> raw_pipes;
+    const auto close_pipes = [&] {
+        for (const auto pipe : raw_pipes) {
+            if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
         }
-
-        try {
-            if (!client_matches(pipe.get(), local)) {
-                log::write(log::Channel::server, "client_rejected", "account or session mismatch",
-                           ERROR_ACCESS_DENIED);
-                DisconnectNamedPipe(pipe.get());
-                continue;
-            }
-            Reply reply;
-            try {
-                const auto args = unpack(receive(pipe.get(), io_timeout));
-                if (args == Arguments{"server", "status"}) {
-                    reply = {0, "server=running pid=" + std::to_string(GetCurrentProcessId()) + "\n", {}};
-                } else if (args == Arguments{"server", "privilege"}) {
-                    reply = {0, elevated() ? "administrator" : "standard", {}};
-                } else if (args == Arguments{"server", "stop"}) {
-                    stop = true;
-                    std::string warning;
-                    try {
-                        on_stop();
-                    } catch (const std::exception& error) {
-                        log::write(log::Channel::server, "cleanup_failed", error.what(), 1);
-                        warning = std::string("Cleanup failed: ") + error.what() + '\n';
-                    } catch (...) {
-                        log::write(log::Channel::server, "cleanup_failed", "unknown error", 1);
-                        warning = "Cleanup failed: unknown error\n";
-                    }
-                    reply = {0, "server=stopped\n", std::move(warning)};
-                } else {
-                    reply = dispatch(args);
-                }
-            } catch (const std::exception& error) {
-                log::write(log::Channel::server, "request_failed", error.what(), 1);
-                reply = {1, {}, std::string(error.what()) + '\n'};
-            }
-            Arguments fields{std::string(protocol), std::to_string(reply.code), reply.output, reply.error};
-            for (const auto& [key, value] : reply.fields) {
-                fields.push_back(key);
-                fields.push_back(value);
-            }
-            auto message = pack(fields);
-            if (message.size() > capacity) {
-                log::write(log::Channel::server, "reply_too_large", {}, 1);
-                fields = {std::string(protocol), "1", {},
-                          "Server reply exceeds the pipe protocol limit\n"};
-                message = pack(fields);
-            }
-            send(pipe.get(), message, io_timeout);
-            // Wait for the caller to consume the reply before disconnecting the pipe.
-            receive(pipe.get(), io_timeout);
-        } catch (const std::exception& error) {
-            // A timed-out or disconnected client must not stop the server.
-            log::write(log::Channel::server, "connection_failed", error.what(), 1);
+        raw_pipes.clear();
+    };
+    for (unsigned index = 0; index < pipe_instances; ++index) {
+        const DWORD open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+            (index == 0 ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);
+        const auto raw = CreateNamedPipeW(local.name.c_str(), open_mode,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+            pipe_instances, capacity, capacity, 0, &attributes);
+        if (raw == INVALID_HANDLE_VALUE) {
+            close_pipes();
+            fail("Create local server pipe");
         }
-        DisconnectNamedPipe(pipe.get());
+        raw_pipes.push_back(raw);
     }
+    Handle stop_event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!stop_event.get()) {
+        close_pipes();
+        fail("Create server stop event");
+    }
+    log::write(log::Channel::server, "ready");
+    std::mutex dispatch_mutex;
+    std::vector<std::jthread> workers;
+    workers.reserve(raw_pipes.size());
+    for (const auto pipe : raw_pipes) {
+        workers.emplace_back([&, pipe] {
+            serve_pipe(pipe, local, dispatch, on_stop, stop_event.get(), dispatch_mutex);
+        });
+    }
+    WaitForSingleObject(stop_event.get(), INFINITE);
+    for (auto& worker : workers) worker.join();
+    close_pipes();
 }
 
 static Reply start_process(bool sibling)
@@ -406,9 +503,9 @@ void prepare_elevated_server(const std::string& expected_endpoint)
     if (current.output == "administrator") throw std::runtime_error("An elevated server is already running");
     const auto stopped = request({"server", "stop"});
     if (stopped.code != 0) throw std::runtime_error(stopped.error);
-    for (unsigned attempt = 0; attempt < 40; ++attempt) {
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
         if (!WaitNamedPipeW(name.c_str(), 10) && GetLastError() == ERROR_FILE_NOT_FOUND) return;
-        Sleep(25);
+        Sleep(50);
     }
     throw std::runtime_error("Previous server did not release its pipe");
 }

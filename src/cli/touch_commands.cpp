@@ -320,6 +320,20 @@ void check_touchpad()
     open_touchpad();
 }
 
+std::string touchpad_diagnostics()
+{
+    std::ostringstream output;
+    open_touchpad(&output);
+    const auto raw = output.str();
+    std::string joined;
+    for (const auto character : raw) {
+        if (character == '\n') joined += "; ";
+        else if (character != '\r') joined += character;
+    }
+    while (joined.ends_with("; ")) joined.erase(joined.size() - 2);
+    return joined;
+}
+
 void add_touch_commands(CLI::App& app, bool background)
 {
     auto* screen = app.add_subcommand("touchscreen", "Manage the ACPI touchscreen controller");

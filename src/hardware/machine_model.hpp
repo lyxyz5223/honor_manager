@@ -1,9 +1,17 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <string_view>
 
 namespace honor {
+struct MachineIdentity {
+    std::wstring product;
+    std::wstring sku;
+    std::wstring bios;
+};
+
+MachineIdentity machine_identity();
 bool is_dra_c233_supported_bios();
 
 inline bool bios_version_at_least(std::wstring_view version, unsigned expected_major,

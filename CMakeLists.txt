@@ -26,6 +26,7 @@ add_executable(honormanager
     src/icons/honormanager-cli.rc
     src/cli/audio_commands.cpp
     src/cli/battery_command.cpp
+    src/cli/diagnose_commands.cpp
     src/cli/display_commands.cpp
     src/cli/firmware_commands.cpp
     src/cli/touch_commands.cpp
@@ -90,6 +91,12 @@ if(BUILD_TESTING)
     target_include_directories(policy_tests PRIVATE src)
     target_compile_features(policy_tests PRIVATE cxx_std_20)
     add_test(NAME policy_rules COMMAND policy_tests)
+    add_executable(startup_tests tests/startup_tests.cpp src/gui/startup_task.cpp src/ipc/local_server.cpp src/log.cpp)
+    target_include_directories(startup_tests PRIVATE src src/gui)
+    target_compile_features(startup_tests PRIVATE cxx_std_20)
+    target_compile_definitions(startup_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(startup_tests PRIVATE advapi32 shell32 ole32 oleaut32 taskschd uuid)
+    add_test(NAME startup_task_xml COMMAND startup_tests)
     add_test(NAME cli_help COMMAND honormanager battery --help)
     add_test(NAME cli_invalid_thresholds COMMAND honormanager --direct battery set --start 80 --stop 70)
     set_tests_properties(cli_invalid_thresholds PROPERTIES
@@ -112,6 +119,16 @@ if(BUILD_TESTING)
         COMMAND honormanager --direct performance fan set 5 --confirm-oem-adapter)
     set_tests_properties(hunter_fan_high_presets_require_original_adapter PROPERTIES
         PASS_REGULAR_EXPRESSION "Confirm the original 200 W HONOR adapter")
+    add_test(NAME cli_diagnose COMMAND honormanager --direct diagnose)
+    set_tests_properties(cli_diagnose PROPERTIES
+        PASS_REGULAR_EXPRESSION "firmware_supported=")
+    find_program(PWSH_EXECUTABLE pwsh)
+    if(PWSH_EXECUTABLE)
+        add_test(NAME ipc_smoke
+            COMMAND ${PWSH_EXECUTABLE} -NoProfile -File
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/ipc_smoke.ps1 $<TARGET_FILE:honormanager>)
+        set_tests_properties(ipc_smoke PROPERTIES TIMEOUT 60)
+    endif()
 endif()
 
 install(TARGETS honormanager honormanager-gui RUNTIME DESTINATION .)

@@ -64,7 +64,7 @@ honormanager battery disable
 honormanager server stop
 ```
 
-`server start` 在后台启动进程，关闭启动它的终端后仍可使用。`server run` 在前台运行，便于排查启动问题。服务空闲时等待 CLI 连接，`server status` 显示运行状态和进程 ID。需要查询当前供电时可运行 `honormanager sensors power`。一次性调试可用 `honormanager --direct battery get` 在当前进程直接执行。
+`server start` 在后台启动进程，关闭启动它的终端后仍可使用。`server run` 在前台运行，便于排查启动问题。服务空闲时等待 CLI 连接，`server status` 显示运行状态和进程 ID。需要查询当前供电时可运行 `honormanager sensors power`。一次性调试可用 `honormanager --direct battery get` 在当前进程直接执行。只读诊断可运行 `honormanager diagnose`，输出机型、SKU、BIOS、固件门禁、当前权限和触控板 HID 能力，便于排查和反馈问题。
 
 管道按 Windows 用户和登录会话命名，只开放给启动服务器的账户，并拒绝远程连接。硬件操作使用服务器进程的权限。若 WMI 返回权限不足，先停止当前服务器，再从管理员终端运行 `honormanager server start`。同一账户和会话中的客户端发出的硬件命令随后会按该服务器的权限执行。
 

@@ -1,5 +1,6 @@
 #include "cli/audio_commands.hpp"
 #include "cli/battery_command.hpp"
+#include "cli/diagnose_commands.hpp"
 #include "cli/display_commands.hpp"
 #include "cli/firmware_commands.hpp"
 #include "cli/touch_commands.hpp"
@@ -32,6 +33,7 @@ int execute(const Arguments& arguments, bool background = false)
     honor::add_display_commands(app, background);
     honor::add_touch_commands(app, background);
     honor::add_audio_commands(app, background);
+    honor::add_diagnose_commands(app);
 
     try {
         std::vector<const char*> argv{"honormanager"};
@@ -77,7 +79,7 @@ Reply dispatch_cli(const Arguments& arguments)
 std::string_view command_group(const Arguments& arguments, std::size_t index = 0)
 {
     constexpr std::string_view groups[]{"battery", "performance", "backlight", "fn-lock", "lid-power",
-        "sensors", "display", "touchpad", "touchscreen", "camera", "audio", "server"};
+        "sensors", "display", "touchpad", "touchscreen", "camera", "audio", "diagnose", "server"};
     const auto group = index < arguments.size() ? std::string_view(arguments[index]) : std::string_view{};
     if (std::find(std::begin(groups), std::end(groups), group) != std::end(groups)) return group;
     for (const auto& argument : arguments) {
