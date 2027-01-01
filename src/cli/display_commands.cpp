@@ -15,6 +15,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <utility>
 
 namespace honor {
 namespace {
@@ -210,10 +211,70 @@ Ramp baseline{};
 Ramp applied{};
 std::string eye_care = "off";
 bool awake = false;
+HANDLE awake_request = nullptr;
 std::unique_ptr<ColorLut> color_lut;
 std::wstring prior_profile;
 std::wstring selected_profile;
 std::string color_mode = "off";
+
+void set_awake(bool on)
+{
+    if (!on) {
+        if (!awake_request) {
+            awake = false;
+            return;
+        }
+        const auto request = std::exchange(awake_request, nullptr);
+        SetLastError(ERROR_SUCCESS);
+        const auto display_cleared = PowerClearRequest(request, PowerRequestDisplayRequired);
+        const auto display_error = GetLastError();
+        SetLastError(ERROR_SUCCESS);
+        const auto system_cleared = PowerClearRequest(request, PowerRequestSystemRequired);
+        const auto system_error = GetLastError();
+        CloseHandle(request);
+        awake = false;
+        if (!display_cleared || !system_cleared) {
+            throw HardwareError(ExitCode::failure,
+                "Could not release display sleep inhibition (Windows error " +
+                std::to_string(display_cleared ? system_error : display_error) + ")");
+        }
+        return;
+    }
+    if (awake_request) {
+        awake = true;
+        return;
+    }
+    static wchar_t reason[] = L"Honor Manager keeps the display and system awake";
+    REASON_CONTEXT context{};
+    context.Version = POWER_REQUEST_CONTEXT_VERSION;
+    context.Flags = POWER_REQUEST_CONTEXT_SIMPLE_STRING;
+    context.Reason.SimpleReasonString = reason;
+    SetLastError(ERROR_SUCCESS);
+    awake_request = PowerCreateRequest(&context);
+    if (!awake_request) {
+        throw HardwareError(ExitCode::failure,
+            "Could not create sleep inhibition request (Windows error " +
+            std::to_string(GetLastError()) + ")");
+    }
+    SetLastError(ERROR_SUCCESS);
+    if (!PowerSetRequest(awake_request, PowerRequestDisplayRequired)) {
+        const auto error = GetLastError();
+        CloseHandle(awake_request);
+        awake_request = nullptr;
+        throw HardwareError(ExitCode::failure,
+            "Could not enable display sleep inhibition (Windows error " + std::to_string(error) + ")");
+    }
+    SetLastError(ERROR_SUCCESS);
+    if (!PowerSetRequest(awake_request, PowerRequestSystemRequired)) {
+        const auto error = GetLastError();
+        PowerClearRequest(awake_request, PowerRequestDisplayRequired);
+        CloseHandle(awake_request);
+        awake_request = nullptr;
+        throw HardwareError(ExitCode::failure,
+            "Could not enable system sleep inhibition (Windows error " + std::to_string(error) + ")");
+    }
+    awake = true;
+}
 
 void restore_ramp()
 {
@@ -408,10 +469,7 @@ void release_display_overrides()
     std::exception_ptr failure;
     try { restore_ramp(); } catch (...) { failure = std::current_exception(); }
     try { restore_color(); } catch (...) { if (!failure) failure = std::current_exception(); }
-    if (awake && !SetThreadExecutionState(ES_CONTINUOUS) && !failure) {
-        failure = std::make_exception_ptr(std::runtime_error("Could not release display sleep inhibition"));
-    }
-    awake = false;
+    try { set_awake(false); } catch (...) { if (!failure) failure = std::current_exception(); }
     if (failure) std::rethrow_exception(failure);
 }
 
@@ -543,9 +601,7 @@ void add_display_commands(CLI::App& app, bool background)
     choice_command(*display, "awake", "Keep the display and system awake until off or server exit",
                    {"on", "off"}, [background](const std::string& mode) {
         require_server(background);
-        const auto flags = mode == "on" ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED : ES_CONTINUOUS;
-        if (!SetThreadExecutionState(flags)) throw HardwareError(ExitCode::failure, "Could not change sleep inhibition");
-        awake = mode == "on";
+        set_awake(mode == "on");
         std::cout << mode << '\n';
     });
     choice_command(*display, "eye-care", "Set an SDR blue-light reduction preset",

@@ -1,6 +1,7 @@
 #include "cli/touch_commands.hpp"
 #include "cli/device_options.hpp"
 #include "hardware/honor_wmi.hpp"
+#include "log.hpp"
 
 #include <windows.h>
 #include <cfgmgr32.h>
@@ -269,7 +270,13 @@ void listen(std::stop_token stop, File handle)
             last_at = now;
             last_type = report[1];
             last_value = report[2];
-            try { gesture_action(report[1], report[2]); } catch (const HardwareError&) {}
+            try {
+                gesture_action(report[1], report[2]);
+            } catch (const std::exception& error) {
+                log::write(log::Channel::server, "touchpad_gesture_failed", error.what(), 1);
+            } catch (...) {
+                log::write(log::Channel::server, "touchpad_gesture_failed", "unknown error", 1);
+            }
         }
     }
     reader_running = false;
@@ -311,6 +318,20 @@ void stop_touchpad_listener() noexcept
 void check_touchpad()
 {
     open_touchpad();
+}
+
+std::string touchpad_diagnostics()
+{
+    std::ostringstream output;
+    open_touchpad(&output);
+    const auto raw = output.str();
+    std::string joined;
+    for (const auto character : raw) {
+        if (character == '\n') joined += "; ";
+        else if (character != '\r') joined += character;
+    }
+    while (joined.ends_with("; ")) joined.erase(joined.size() - 2);
+    return joined;
 }
 
 void add_touch_commands(CLI::App& app, bool background)

@@ -212,4 +212,9 @@ int run_scheduled_backend()
     return static_cast<int>(code);
 }
 
+std::wstring scheduled_task_xml(const std::wstring& backend, const std::wstring& sid)
+{
+    return task_xml(backend, sid);
+}
+
 }

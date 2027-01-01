@@ -97,7 +97,7 @@ void add_firmware_commands(CLI::App& app)
                 FirmwareSetting::fn_lock, {{"multimedia", 1}, {"function-keys", 2}});
     auto* performance = add_setting(app, "performance", "Manage the firmware performance mode",
                                     FirmwareSetting::performance, {{"smart", 0}, {"performance", 1}}, {{"hunter", 3}});
-    auto* experiment = performance->add_subcommand("experiment", "Test the HUNTER transition on DRA-XX / C233 / BIOS 1.14");
+    auto* experiment = performance->add_subcommand("experiment", "Test the HUNTER transition on DRA-XX / C233 / BIOS 1.14 or newer");
     struct HunterOptions {
         std::string mode;
         bool adapter_confirmed = false;

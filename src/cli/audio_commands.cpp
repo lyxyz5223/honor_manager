@@ -14,6 +14,16 @@
 #include <map>
 #include <thread>
 
+#ifdef _MSC_VER
+// The Windows SDK only declares the MMDevice API GUIDs for MSVC; MinGW's
+// headers define them inline, so MSVC builds must supply the definitions.
+EXTERN_C const IID IID_IMMNotificationClient = __uuidof(IMMNotificationClient);
+EXTERN_C const IID IID_IMMDeviceEnumerator = __uuidof(IMMDeviceEnumerator);
+EXTERN_C const CLSID CLSID_MMDeviceEnumerator = __uuidof(MMDeviceEnumerator);
+EXTERN_C const IID IID_IAudioEndpointVolume = __uuidof(IAudioEndpointVolume);
+EXTERN_C const IID IID_IAudioEndpointVolumeCallback = __uuidof(IAudioEndpointVolumeCallback);
+#endif
+
 namespace honor {
 namespace {
 
@@ -211,7 +221,8 @@ void microphone(int wanted)
         try {
             sync_led(actual);
         } catch (const HardwareError& error) {
-            throw HardwareError(ExitCode::write_unconfirmed,
+            throw HardwareError(error.code == ExitCode::access_denied ? ExitCode::access_denied
+                                                                      : ExitCode::write_unconfirmed,
                                 std::string(actual ? "Microphone muted" : "Microphone unmuted") +
                                     "; LED sync failed: " + error.what());
         }
@@ -325,9 +336,15 @@ void watch_mute(std::stop_token stop, std::promise<void> ready)
                 // Reattempt on the next endpoint or volume event.
                 log::write(log::Channel::server, "microphone_led_sync_failed", error.what(),
                            static_cast<long>(error.code));
+            } catch (const std::exception& error) {
+                log::write(log::Channel::server, "microphone_led_sync_failed", error.what(), 1);
             }
         }
+    } catch (const std::exception& error) {
+        log::write(log::Channel::server, "microphone_led_sync_failed", error.what(), 1);
+        try { ready.set_exception(std::current_exception()); } catch (const std::future_error&) {}
     } catch (...) {
+        log::write(log::Channel::server, "microphone_led_sync_failed", "unknown error", 1);
         try { ready.set_exception(std::current_exception()); } catch (const std::future_error&) {}
     }
     sync_active = false;

@@ -661,7 +661,7 @@ private:
             std::thread([box, menu = tray_reading_menu_] {
                 Reply status;
                 try {
-                    status = honor::ipc::request({"gui", menu ? "tray-menu" : "tray"}, menu ? 2300 : 1200);
+                    status = honor::ipc::request({"gui", menu ? "tray-menu" : "tray"}, menu ? 8000 : 5000);
                 } catch (const std::exception&) {
                     status.code = 1;
                 }
@@ -690,6 +690,11 @@ private:
                 connected_ = true;
                 administrator_ = field(tray_fields_, "privilege") == "administrator";
                 set(connection, administrator_ ? L"●  后台已连接 · 管理员权限" : L"●  后台已连接 · 普通权限");
+                enable_controls();
+            } else if (tray_fields_.empty() && connected_) {
+                connected_ = false;
+                administrator_ = false;
+                set(connection, L"○  后台未连接");
                 enable_controls();
             }
             update_tray_tip();

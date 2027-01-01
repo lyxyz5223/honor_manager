@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cwchar>
+#include <memory>
 #include <sstream>
 #include <string_view>
 
@@ -51,7 +52,14 @@ struct ComPtr {
     ComPtr() = default;
     ComPtr(const ComPtr&) = delete;
     ComPtr& operator=(const ComPtr&) = delete;
-    ~ComPtr() { if (value) value->Release(); }
+    ~ComPtr() { reset(); }
+    void reset()
+    {
+        if (value) {
+            value->Release();
+            value = nullptr;
+        }
+    }
     T* operator->() const
     {
         if (!value) throw HardwareError(ExitCode::failure, "WMI returned no interface object");
@@ -109,10 +117,20 @@ struct WmiRoot {
     }
 };
 
+struct CallbackCompletion {
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ~CallbackCompletion() { if (event) CloseHandle(event); }
+};
+
 class OemEventSink final : public IWbemObjectSink {
 public:
-    OemEventSink(std::function<void(std::uint16_t)> event, std::function<void()> end)
-        : on_event_(std::move(event)), on_end_(std::move(end)) {}
+    OemEventSink(std::function<void(std::uint16_t)> event, std::function<void()> end,
+                 std::shared_ptr<CallbackCompletion> completion)
+        : on_event_(std::move(event)), on_end_(std::move(end)), completion_(std::move(completion)) {}
+    ~OemEventSink()
+    {
+        if (completion_ && completion_->event) SetEvent(completion_->event);
+    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override
     {
@@ -163,6 +181,7 @@ private:
     std::atomic<ULONG> references_{1};
     std::function<void(std::uint16_t)> on_event_;
     std::function<void()> on_end_;
+    std::shared_ptr<CallbackCompletion> completion_;
 };
 
 void find_single(WmiRoot& root, const wchar_t* query, ComPtr<IWbemClassObject>& result)
@@ -194,13 +213,14 @@ unsigned read_brightness(WmiRoot& root)
 }
 
 struct HonorWmiEvents::Connection : WmiRoot {
+    std::shared_ptr<CallbackCompletion> completion_ = std::make_shared<CallbackCompletion>();
     ComPtr<IWbemObjectSink> sink;
     ComPtr<IWbemObjectSink> stub;
     ComPtr<IWbemUnsecuredApartment> apartment;
 
     Connection(std::function<void(std::uint16_t)> on_event, std::function<void()> on_end)
     {
-        sink.value = new OemEventSink(std::move(on_event), std::move(on_end));
+        sink.value = new OemEventSink(std::move(on_event), std::move(on_end), completion_);
         check(CoCreateInstance(CLSID_UnsecuredApartment, nullptr, CLSCTX_LOCAL_SERVER,
                                IID_IWbemUnsecuredApartment, reinterpret_cast<void**>(&apartment.value)),
               "Open WMI callback apartment");
@@ -211,7 +231,15 @@ struct HonorWmiEvents::Connection : WmiRoot {
               "Subscribe to HONOR firmware events");
     }
 
-    ~Connection() { services->CancelAsyncCall(stub.value); }
+    ~Connection()
+    {
+        if (stub.value) services->CancelAsyncCall(stub.value);
+        stub.reset();
+        apartment.reset();
+        sink.reset();
+        // Wait briefly for in-flight callbacks and the callback apartment to release the sink.
+        if (completion_ && completion_->event) WaitForSingleObject(completion_->event, 3000);
+    }
 };
 
 HonorWmiEvents::HonorWmiEvents(std::function<void(std::uint16_t)> on_event, std::function<void()> on_end)

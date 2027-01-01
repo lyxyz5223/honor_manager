@@ -1,0 +1,104 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag matching the CMake version (for example v0.2.1)'
+        required: true
+        type: string
+      publish:
+        description: 'Create the GitHub Release; leave false for a packaging dry run'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches CMake version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $content = Get-Content CMakeLists.txt -Raw
+          $match = [regex]::Match($content, 'project\(honormanager VERSION ([0-9]+\.[0-9]+\.[0-9]+)')
+          if (-not $match.Success) { throw 'Could not find project version in CMakeLists.txt' }
+          $version = $match.Groups[1].Value
+          if ($env:RELEASE_TAG -ne "v$version") {
+            throw "Tag $env:RELEASE_TAG does not match CMake project version $version"
+          }
+          "RELEASE_TAG=$env:RELEASE_TAG" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Ensure NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/Package.ps1 -Format All
+          $content = Get-Content CMakeLists.txt -Raw
+          $match = [regex]::Match($content, 'project\(honormanager VERSION ([0-9]+\.[0-9]+\.[0-9]+)')
+          if (-not $match.Success) { throw 'Could not find project version in CMakeLists.txt' }
+          $version = $match.Groups[1].Value
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          pwsh -NoProfile -File tools/Verify-Package.ps1 -PackageDir build/packages -Version $version
+
+      - name: Create GitHub Release
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = $env:APP_VERSION
+          $installer = "build/packages/HonorManager-$version-win64.exe"
+          $portable = "build/packages/HonorManager-$version-win64.zip"
+          $installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          $portableHash = (Get-FileHash $portable -Algorithm SHA256).Hash
+          $notes = @"
+          ## 下载
+
+          - ``HonorManager-${version}-win64.exe``：自解压安装包，提供开始菜单快捷方式和卸载入口
+          - ``HonorManager-${version}-win64.zip``：免安装压缩包，解压后运行 ``honormanager-gui.exe``
+
+          ## 文件校验
+
+          | 文件 | SHA-256 |
+          | --- | --- |
+          | ``HonorManager-${version}-win64.exe`` | ``$installerHash`` |
+          | ``HonorManager-${version}-win64.zip`` | ``$portableHash`` |
+          "@
+          $tag = $env:RELEASE_TAG
+          $ghArgs = @('release', 'create', $tag, '--verify-tag', '--generate-notes',
+                      '--notes', $notes, '--title', "Honor Manager $tag")
+          if ($tag -match '-') { $ghArgs += '--prerelease' }
+          $ghArgs += @($installer, $portable)
+          gh @ghArgs
